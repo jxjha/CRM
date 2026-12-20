@@ -33,6 +33,8 @@ All sample companies and people in `demo.js` are fictional.
 
 The look follows the GTM Copilot brand and UI guidelines: the system font stack, one indigo accent, squircle surfaces with hairline borders instead of shadows, KPI tiles, segmented controls and amber (never red) for anything overdue. All colours are CSS tokens in `styles.css`. Light, dark and system themes are built in, with a toggle in the sidebar and in Data and sync.
 
+Motion follows Apple's Human Interface Guidelines: purposeful, brief, interruptible and optional. Sheets and dialogs spring in, a dropped card glides to its new column while the others make room (View Transitions), views settle in panel by panel, the goal ring and bars fill to their values, and ticking a task draws the check. Turn on Reduce motion in your system settings and all of it switches off.
+
 ## Run locally
 
 No build step. Serve the folder with any static server:

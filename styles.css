@@ -354,3 +354,76 @@ tr.click:hover td{background:var(--bg)}
 .linkbtn{all:unset;color:var(--accent);cursor:pointer}
 .linkbtn:hover{text-decoration:underline}
 .linkbtn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ---------------- motion ----------------
+   Follows Apple's Human Interface Guidelines for motion: purposeful, brief and precise,
+   realistic (springs that follow the gesture), interruptible, and optional.
+   Everything below is switched off by prefers-reduced-motion. */
+:root{
+  /* spring with a small bounce, like SwiftUI .snappy; and a smooth spring with none, like .smooth */
+  --spring:linear(0, 0.078, 0.243, 0.428, 0.596, 0.733, 0.836, 0.909, 0.956, 0.985, 1.001, 1.009, 1.011, 1.011, 1.009, 1.007, 1.005, 1.003, 1.002, 1.001, 1);
+  --smooth:linear(0, 0.12, 0.334, 0.533, 0.687, 0.797, 0.871, 0.92, 0.951, 0.97, 0.982, 0.989, 0.994, 0.996, 0.998, 1);
+  --exit:cubic-bezier(.4,0,1,1);
+  --d-press:120ms;--d-fast:200ms;--d:320ms;--d-slow:480ms;
+}
+@property --p{syntax:"<number>";inherits:false;initial-value:0}
+
+/* press feedback: a brief, precise squeeze that springs back */
+.btn,.chip,.item,.person,.aipick button,.stages button,.seg button,.tick,.tabbar .plus span,.nav a,.search{transition:border-color .2s,color .2s,background .2s,opacity .2s,box-shadow .2s,transform var(--d) var(--spring)}
+.btn:active,.chip:active,.aipick button:active,.stages button:active,.seg button:active,.tabbar button:active .plus span,.search:active{transform:scale(.96);transition-duration:var(--d-press)}
+.item:active,.person:active,.nav a:active{transform:scale(.985);transition-duration:var(--d-press)}
+.card{transition:border-color .2s,opacity .2s,transform var(--d) var(--spring)}
+.card:active:not(.drag){transform:scale(.98);transition-duration:var(--d-press)}
+
+/* the dragged card lifts off the board and follows the pointer */
+.ghost-card{animation:lift var(--d) var(--spring) both}
+@keyframes lift{from{transform:rotate(0) scale(1)}to{transform:rotate(2deg) scale(1.03)}}
+/* a dropped card glides to its new column (View Transitions) */
+::view-transition-group(moving-card){animation-duration:var(--d-slow);animation-timing-function:var(--spring)}
+::view-transition-old(root),::view-transition-new(root){animation-duration:var(--d-fast)}
+
+/* sheets and dialogs spring in, leave quickly */
+.drawer{transition:transform var(--d-fast) var(--exit)}
+.drawer.on{transition:transform var(--d-slow) var(--spring)}
+.scrim{transition:opacity var(--d) var(--smooth)}
+.modal{animation:fade var(--d-fast) var(--smooth) both}
+.modal>.box{animation:pop var(--d) var(--spring) both}
+@keyframes fade{from{opacity:0}}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.97)}}
+.toast{transition:opacity var(--d-fast) var(--smooth),transform var(--d) var(--spring)}
+
+/* switching views: content settles in, one panel after another */
+#view.intro .head,#view.intro .stats,#view.intro .banner,#view.intro .panel,#view.intro .board,#view.intro .person,#view.intro .chipbar{animation:rise var(--d-slow) var(--smooth) both}
+#view.intro .stats{animation-delay:30ms}
+#view.intro .chipbar{animation-delay:30ms}
+#view.intro .grid>.stack:nth-child(1)>*:nth-child(1),#view.intro .grid>.panel:nth-child(1){animation-delay:60ms}
+#view.intro .grid>.stack:nth-child(2)>*:nth-child(1),#view.intro .grid>.panel:nth-child(2){animation-delay:90ms}
+#view.intro .grid>.stack>*:nth-child(2),#view.intro .grid>.panel:nth-child(3){animation-delay:120ms}
+#view.intro .grid>.stack>*:nth-child(3),#view.intro .grid>.panel:nth-child(4){animation-delay:150ms}
+#view.intro .board,#view.intro .person{animation-delay:60ms}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+
+/* data animates to its value when a view opens */
+#view.intro .ring{animation:ring var(--d-slow) var(--smooth) 120ms both}
+@keyframes ring{from{--p:0}}
+.bar .tr i{transition:width 700ms var(--smooth)}
+
+/* ticking a task draws the check */
+.tick svg path{stroke-dasharray:24;stroke-dashoffset:24;transition:stroke-dashoffset var(--d-fast) var(--smooth)}
+.tick[aria-checked=true] svg path{stroke-dashoffset:0}
+.tick[aria-checked=true]{animation:tickpop var(--d) var(--spring)}
+@keyframes tickpop{50%{transform:scale(1.12)}}
+
+/* drawer tab content swaps with a quick fade */
+.db.swap{animation:fade var(--d-fast) var(--smooth)}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
+}
+/* cards that make room for the moved one slide too */
+::view-transition-group(*){animation-duration:var(--d);animation-timing-function:var(--smooth)}
+::view-transition-group(moving-card){animation-duration:var(--d-slow);animation-timing-function:var(--spring);z-index:10}
+::view-transition-group(root){animation-duration:var(--d-fast)}
+::view-transition-old(moving-card){animation:none;opacity:0}
+::view-transition-new(moving-card){animation:none}

@@ -211,6 +211,14 @@ function activityByDay() {
 }
 function weekStart(d = new Date()) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return ymd(x); }
 
+/* ---------------- motion (Apple HIG: purposeful, brief, interruptible, optional) ---------------- */
+const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const vtName = id => "c-" + String(id).replace(/[^a-zA-Z0-9_-]/g, "_");
+function withTransition(fn) {
+  if (!document.startViewTransition || reduceMotion()) { fn(); return; }
+  document.startViewTransition(fn);
+}
+
 /* ---------------- theme ---------------- */
 const THEME_KEY = "jxcrm.theme";
 const getTheme = () => { try { return localStorage.getItem(THEME_KEY) || "system"; } catch { return "system"; } };
@@ -259,6 +267,7 @@ function shell() {
 function render() {
   if (!S.ready) return;
   const v = view();
+  const vw = $("#view"); if (vw) { vw.classList.toggle("intro", !!S.intro && !reduceMotion()); if (S.intro) { S.intro = false; clearTimeout(S.introT); S.introT = setTimeout(() => vw.classList.remove("intro"), 900); } }
   document.querySelectorAll("[data-v]").forEach(a => a.dataset.v === v ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   const due = apps().filter(a => { const x = nextFor(a); return x && x.k !== "ok"; }).length + people().filter(c => { const x = personDue(c); return x && x.k !== "ok"; }).length + openTasks().filter(x => x.t.due && x.t.due <= today()).length;
   document.querySelectorAll('.nav [data-v="today"] .n').forEach(n => { n.hidden = !due; n.textContent = due; });
@@ -363,7 +372,7 @@ function vPipe() {
 }
 function card(a) {
   const x = nextFor(a), d = since(a.applied);
-  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}" aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill hi">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}${(f => f ? `<span class="pill fit" title="Keyword fit with your profile">Fit ${f.score}%</span>` : "")(fitOf(a))}</div></div>`;
+  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}"${S.movingId ? ` style="view-transition-name:${S.movingId === a.id ? "moving-card" : vtName(a.id)}"` : ""} aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill hi">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}${(f => f ? `<span class="pill fit" title="Keyword fit with your profile">Fit ${f.score}%</span>` : "")(fitOf(a))}</div></div>`;
 }
 const dots = n => `<span class="dots" role="img" aria-label="Excitement ${n} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
 // pointer-based drag and drop: works with mouse, pen and touch (long press)
@@ -408,6 +417,18 @@ function dnd() {
 }
 function moveStage(id, to) {
   const old = S.apps[id], o = { ...old, log: [...(old.log || [])] };
+  const el = document.querySelector(`.card[data-app="${CSS.escape(id)}"]`);
+  if (el && document.startViewTransition && !reduceMotion()) {
+    document.querySelectorAll(".board .card").forEach(c => { c.style.viewTransitionName = vtName(c.dataset.app); });
+    el.style.viewTransitionName = "moving-card"; S.movingId = id;
+    o.stage = to; if (MOVED.includes(to)) o.everScreen = true;
+    if (to !== "wishlist" && !o.applied) o.applied = today();
+    o.log.push({ d: today(), t: `Moved to ${SN[to]}`, k: "stage" }); o.lastTouch = today();
+    const vtr = document.startViewTransition(() => { save("apps", id, o, true); render(); });
+    vtr.finished.finally(() => { S.movingId = null; document.querySelectorAll(".board .card").forEach(c => { c.style.viewTransitionName = ""; }); });
+    toast(`${old.company} moved to ${SN[to]}`, () => save("apps", id, old));
+    return;
+  }
   o.stage = to; if (MOVED.includes(to)) o.everScreen = true;
   if (to !== "wishlist" && !o.applied) o.applied = today();
   o.log.push({ d: today(), t: `Moved to ${SN[to]}`, k: "stage" }); o.lastTouch = today();
@@ -823,7 +844,7 @@ function goalModal() {
 /* ---------------- actions ---------------- */
 async function act(a, el) {
   if (a.startsWith("go:")) { location.hash = a.slice(3); return; }
-  if (a.startsWith("theme:")) { setTheme(a.slice(6)); return; }
+  if (a.startsWith("theme:")) { withTransition(() => setTheme(a.slice(6))); return; }
   switch (a) {
     case "add": return addModal();
     case "blankapp": closeModal(); return openApp(null);
@@ -872,17 +893,17 @@ function bind() {
     const t = e.target;
     const actEl = t.closest("[data-act]");
     if (actEl && !(actEl.classList.contains("modal") && t !== actEl) && !(actEl.classList.contains("scrim") && t !== actEl)) { e.preventDefault(); act(actEl.dataset.act, actEl); return; }
-    const tk = t.closest("[data-task]"); if (tk) { toggleTask(...tk.dataset.task.split("|")); return; }
+    const tk = t.closest("[data-task]"); if (tk) { const on = tk.getAttribute("aria-checked") !== "true"; tk.setAttribute("aria-checked", on); setTimeout(() => toggleTask(...tk.dataset.task.split("|")), on && !reduceMotion() ? 280 : 0); return; }
     const tp = t.closest("[data-tpl]"); if (tp && S.drawer) { const D = S.drawer, isApp = D.type === "app", r = isApp ? S.apps[D.id] : S.contacts[D.id], link = isApp && r.contactId && S.contacts[r.contactId], m = fillTemplate(templates()[+tp.dataset.tpl], r, isApp); D.ai = { kind: "tpl", tpl: +tp.dataset.tpl, wait: false, mail: true, to: isApp ? (r.contactEmail || (link && link.email) || "") : (r.email || ""), subject: m.subject, body: m.body, text: "Subject: " + m.subject + "\n\n" + m.body }; drawRefresh(true); return; }
     const pt = t.closest("[data-ptag]"); if (pt) { S.ptag = pt.dataset.ptag; render(); return; }
     const ot = t.closest("[data-open-tab]"); if (ot && !ot.dataset.ai) { const ap = ot.closest("[data-app]") || ot, pe = ot.closest("[data-person]"); closeModal(); if (ot.dataset.app || ap.dataset.app) openApp(ot.dataset.app || ap.dataset.app); else if (ot.dataset.person || (pe && pe.dataset.person)) openPerson(ot.dataset.person || pe.dataset.person); if (S.drawer) { S.drawer.tab = ot.dataset.openTab; drawRefresh(true); } return; }
     if (ot && ot.dataset.ai && S.drawer) { S.drawer.tab = "claude"; runAI(ot.dataset.ai); return; }
     const ap = t.closest("[data-app]"); if (ap && !ap.classList.contains("card")) { closeModal(); openApp(ap.dataset.app); return; }
     const pe = t.closest("[data-person]"); if (pe) { openPerson(pe.dataset.person); return; }
-    const tab = t.closest("[data-tab]"); if (tab) { S.drawer.tab = tab.dataset.tab; drawRefresh(true); $(".drawer [data-focus]")?.focus() || tab.focus(); return; }
+    const tab = t.closest("[data-tab]"); if (tab) { S.drawer.tab = tab.dataset.tab; drawRefresh(true); $("#dBody")?.classList.add("swap"); $(".drawer [data-focus]")?.focus() || tab.focus(); return; }
     const ss = t.closest("[data-stage-set]"); if (ss) { const k = ss.dataset.stageSet; if (S.apps[S.drawer.id].stage !== k) moveStage(S.drawer.id, k); return; }
     const ai = t.closest("[data-ai]"); if (ai) { runAI(ai.dataset.ai); return; }
-    const th = t.closest("[data-theme-set]"); if (th) { setTheme(th.dataset.themeSet); return; }
+    const th = t.closest("[data-theme-set]"); if (th) { withTransition(() => setTheme(th.dataset.themeSet)); return; }
     const lay = t.closest("[data-layout]"); if (lay) { S.layout = lay.dataset.layout; render(); return; }
     const fil = t.closest("[data-filter]"); if (fil) { S.filter = fil.dataset.filter; render(); return; }
     const so = t.closest("[data-sort]"); if (so) { S.sort = so.dataset.sort; render(); return; }
@@ -912,12 +933,12 @@ function bind() {
     else if (e.key === "?") keysModal();
     else if (/^[1-4]$/.test(e.key) && !S.drawer) location.hash = VIEWS[+e.key - 1][0];
   });
-  addEventListener("hashchange", () => { render(); $("#view")?.focus({ preventScroll: true }); scrollTo(0, 0); });
+  addEventListener("hashchange", () => { S.intro = true; render(); $("#view")?.focus({ preventScroll: true }); scrollTo(0, 0); });
 }
 
 /* ---------------- boot ---------------- */
 async function boot() {
-  setTheme(getTheme()); shell(); bind();
+  setTheme(getTheme()); shell(); bind(); S.intro = true;
   const inClaude = !!(window.claude && window.claude.use);
   if (!inClaude) {
     S.mode = "web"; let j = webLoad(); if (j && j.meta && j.meta.demo && !j.meta.profile) j = null; // refresh old sample data
