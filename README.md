@@ -1,0 +1,44 @@
+# Jx CRM
+
+A personal CRM for a job search and the people around it. Built to replace a spreadsheet of applications with something that tells you what to do next.
+
+**What it does**
+
+- **Today**: what needs you right now. Follow-ups that are overdue (an application with no reply after 11 days), tasks waiting on you, interviews without a date, and people you meant to call. Plus a weekly application goal and a 16-week activity heatmap.
+- **Pipeline**: a board from Wishlist to Offer. Drag cards between stages (long-press on a phone), filter, or switch to a sortable table. Every move is logged and can be undone.
+- **People**: recruiters, hiring managers and your network. Pick how often to keep in touch and they come back to Today when it's time. A warmth bar shows who's going cold.
+- **Insights**: your funnel, applications per week, which kinds of role reply most, and how long rejections take.
+- **Claude**: in any application or person, Claude writes a follow-up, a thank-you note, a referral ask, interview prep or a company brief. Paste a job post or an email and Claude fills in a new record for you.
+- **Command bar**: <kbd>⌘K</kbd> or <kbd>/</kbd> to find anything or run any action. <kbd>N</kbd> new application, <kbd>P</kbd> new person, <kbd>1</kbd>–<kbd>4</kbd> to switch views, <kbd>?</kbd> for all shortcuts.
+- **Your data**: import a CSV (Notion, Huntr, Teal or any spreadsheet with a Company column), restore a backup, export JSON or CSV.
+
+**Two ways to run it, same code**
+
+| | On the web (Vercel) | Inside Claude (artifact) |
+|---|---|---|
+| Data | This browser (localStorage) | Your Claude account (artifact database) |
+| Starts with | Made-up sample data | Your own data |
+| Claude | `/api/ai` through Vercel AI Gateway | Claude in the page |
+| Extras | | Gmail sync, Gmail drafts, Notion import |
+
+All sample companies and people in `demo.js` are fictional.
+
+## Run locally
+
+No build step. Serve the folder with any static server:
+
+```sh
+npx serve .
+```
+
+`/api/ai` only runs on Vercel (or `vercel dev`). Without it, everything works except the Claude features.
+
+## Deploy
+
+Import the repo in Vercel; there is nothing to configure. Claude features use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and authenticate with the project's OIDC token. To use a key instead, set `AI_GATEWAY_API_KEY`. `AI_MODEL` overrides the model (default `anthropic/claude-haiku-5.5`). The endpoint caps each visitor at 20 calls per 10 minutes and 900 output tokens per call.
+
+## Files
+
+- `index.html`, `styles.css`, `app.js`: the app (plain ES modules)
+- `demo.js`: sample data, dates relative to today
+- `api/ai.js`: Vercel Function that talks to AI Gateway

@@ -1,0 +1,771 @@
+// Jx CRM: a personal CRM for a job search and the people around it.
+// Runs in two places with the same code:
+//  - as a Claude artifact: data in the artifact database, Claude for writing, Gmail and Notion connectors
+//  - on the web (Vercel): data in this browser, Claude through /api/ai, starts with made-up sample data
+import { demoData } from "./demo.js";
+
+/* ---------------- constants ---------------- */
+const STAGES = [
+  { k: "wishlist", n: "Wishlist", c: "#8a8178" },
+  { k: "applied", n: "Applied", c: "#2f5fe0" },
+  { k: "screening", n: "Screening", c: "#c98a00" },
+  { k: "interview", n: "Interview", c: "#c8371e" },
+  { k: "offer", n: "Offer", c: "#1d8a52" },
+  { k: "rejected", n: "Rejected", c: "#7d756c" },
+  { k: "closed", n: "Closed", c: "#7d756c" },
+];
+const SN = Object.fromEntries(STAGES.map(s => [s.k, s.n]));
+const SC = Object.fromEntries(STAGES.map(s => [s.k, s.c]));
+const ACTIVE = ["applied", "screening", "interview", "offer"];
+const MOVED = ["screening", "interview", "offer"];
+const NUDGE = 11; // days without a reply before a follow-up is due
+const KINDS = ["Recruiter", "Hiring manager", "Founder", "Network", "Referral", "Mentor"];
+const CADENCE = [[0, "No reminder"], [7, "Every week"], [14, "Every 2 weeks"], [30, "Every month"], [60, "Every 2 months"], [90, "Every quarter"], [180, "Every 6 months"]];
+const NOTION_DS = "collection://ae2f095f-c992-4f8a-8773-3b61e224add6";
+const LS = "jxcrm.v2";
+
+const S = {
+  mode: "web", apps: {}, contacts: {}, meta: {}, db: null, mcp: null, sample: null, ai: false, ready: false,
+  q: "", filter: "all", layout: "board", sort: "applied", pq: "", drawer: null, sync: null,
+};
+
+/* ---------------- helpers ---------------- */
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pad = n => String(n).padStart(2, "0");
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => ymd(new Date());
+const pd = s => { if (!s) return null; const [y, m, d] = String(s).slice(0, 10).split("-").map(Number); return y ? new Date(y, m - 1, d) : null; };
+const since = (a, b = new Date()) => { const x = pd(a); if (!x) return null; const t = new Date(b.getFullYear(), b.getMonth(), b.getDate()); return Math.round((t - x) / 864e5); };
+const plus = (s, n) => { const d = pd(s) || new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+const fmt = s => { const d = pd(s); return d ? d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) : ""; };
+const rel = s => { const n = since(s); if (n == null) return ""; if (n === 0) return "today"; if (n === 1) return "yesterday"; if (n === -1) return "tomorrow"; if (n < 0) return "in " + -n + " days"; if (n < 14) return n + " days ago"; return fmt(s); };
+const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const okUrl = u => /^https:\/\//i.test(u || "");
+const hue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const initials = s => String(s || "?").replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase() || "?";
+const av = (name, cls = "") => `<span class="av ${cls}" style="--h:${hue(name)}" aria-hidden="true">${esc(initials(name))}</span>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const apps = () => Object.entries(S.apps).map(([id, a]) => ({ id, ...a }));
+const people = () => Object.entries(S.contacts).map(([id, c]) => ({ id, ...c }));
+const asObj = p => { if (p == null) return null; if (typeof p === "string") { try { return JSON.parse(p); } catch { return null; } } return p; };
+const payloadOf = r => { const p = asObj(r && r.payload); if (p) return p; for (const b of (r && r.content) || []) if (b.type === "text") { const o = asObj(b.text); if (o) return o; } return null; };
+
+const I = {
+  today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  pipeline: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>',
+  people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.6 2.5 3 5.2"/></svg>',
+  insights: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
+  data: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 15h10"/></svg>',
+  go: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+};
+
+/* ---------------- toast with undo ---------------- */
+let toastT;
+function toast(text, undo) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button">Undo</button>' : ""}`;
+  if (undo) t.querySelector("button").onclick = () => { undo(); t.classList.remove("on"); };
+  t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), undo ? 6000 : 3000);
+}
+
+/* ---------------- storage ---------------- */
+function webLoad() {
+  try { const j = JSON.parse(localStorage.getItem(LS) || "null"); if (j && j.apps) return j; } catch {}
+  return null;
+}
+function webSave() { try { localStorage.setItem(LS, JSON.stringify({ apps: S.apps, contacts: S.contacts, meta: S.meta })); } catch {} }
+const bucket = col => (col === "apps" ? S.apps : S.contacts);
+async function save(col, id, obj, quiet) {
+  obj.updated = new Date().toISOString();
+  bucket(col)[id] = obj;
+  if (!quiet) render();
+  if (S.db) { try { await S.db.doc(col + "/" + id).set(obj); } catch (e) { toast("Could not save: " + (e.message || e.code || e)); } }
+  else webSave();
+}
+async function saveMany(col, map) {
+  const ids = Object.keys(map); if (!ids.length) return;
+  for (const id of ids) { map[id].updated = new Date().toISOString(); bucket(col)[id] = map[id]; }
+  render();
+  if (!S.db) return webSave();
+  let n = 0;
+  for (const id of ids) { try { await S.db.doc(col + "/" + id).set(map[id]); } catch { toast("Saving stopped at " + n + " of " + ids.length); break; } n++; }
+}
+async function remove(col, id) {
+  const old = bucket(col)[id]; if (!old) return;
+  delete bucket(col)[id]; render();
+  if (S.db) { try { await S.db.doc(col + "/" + id).delete(); } catch (e) { toast("Could not delete: " + (e.message || e)); } } else webSave();
+  toast((col === "apps" ? old.company : old.name) + " deleted", () => save(col, id, old));
+}
+async function saveMeta(patch) {
+  S.meta = { ...S.meta, ...patch }; render();
+  if (S.db) { try { await S.db.doc("meta/prefs").set(S.meta); } catch {} } else webSave();
+}
+
+/* ---------------- Claude ---------------- */
+const ME = () => S.meta.about || "a job seeker in Germany applying for Founder's Associate, product, GTM, marketing and business development roles, with an engineering master's degree and hands-on product, performance marketing and B2B partnership experience";
+async function aiText(prompt, onText) {
+  if (S.sample) { const r = await S.sample(prompt, { modelTier: "default", onText: onText ? ({ text }) => onText(text) : undefined }); return r.text; }
+  const r = await fetch("/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Claude is not available right now");
+  return j.text;
+}
+async function aiJSON(prompt) {
+  if (S.sample) return S.sample.json(prompt, { modelTier: "default" });
+  const t = await aiText(prompt + "\n\nReply with one JSON value only, no code fences.");
+  const m = t.match(/[\[{][\s\S]*[\]}]/); if (!m) throw new Error("Claude's answer was not JSON");
+  return JSON.parse(m[0]);
+}
+const aiErr = e => e && e.code === "rate_limited" ? "Claude is busy. Try again in a minute." : e && e.code === "not_granted" ? "Claude access was not allowed for this page." : (e && (e.message || e.code)) || String(e);
+
+/* ---------------- derived state ---------------- */
+function nextFor(a) {
+  if (!ACTIVE.includes(a.stage)) return null;
+  const t = today();
+  if (a.stage === "interview" && !(a.interview && a.interview >= t)) return { k: "due", d: t, t: "Set interview date" };
+  if (a.interview && a.interview >= t) return { k: a.interview === t ? "due" : "ok", d: a.interview, t: a.interview === t ? "Interview today" : "Interview " + rel(a.interview) };
+  if (a.followUp) { const n = since(a.followUp); if (n > 0) return { k: "late", d: a.followUp, t: `Follow-up ${n}d overdue` }; if (n === 0) return { k: "due", d: a.followUp, t: "Follow up today" }; return { k: "ok", d: a.followUp, t: "Follow up " + rel(a.followUp) }; }
+  const last = a.lastTouch || a.applied, n = since(last);
+  if (a.stage === "applied" && n != null && n >= NUDGE) return { k: "late", d: plus(last, NUDGE), t: `${n} days, no reply` };
+  if (a.stage === "screening" && /assessment|questionnaire|video|screen|due/i.test(a.notes || "")) return { k: "due", d: t, t: "Task waiting" };
+  return null;
+}
+function nextTouch(c) { if (c.next) return c.next; if (c.every && c.last) return plus(c.last, +c.every); return ""; }
+function personDue(c) {
+  const d = nextTouch(c); if (!d) return null; const n = since(d);
+  if (n > 0) return { k: "late", d, t: `${n}d overdue` }; if (n === 0) return { k: "due", d, t: "Today" }; if (n >= -7) return { k: "ok", d, t: rel(d) }; return null;
+}
+function warmth(c) { const every = +c.every || 30, n = since(c.last); if (n == null) return 0.1; return Math.max(0.08, Math.min(1, 1 - n / (every * 2))); }
+function activityByDay() {
+  const m = {};
+  for (const a of apps()) for (const l of a.log || []) m[l.d] = (m[l.d] || 0) + 1;
+  for (const c of people()) for (const l of c.log || []) m[l.d] = (m[l.d] || 0) + 1;
+  return m;
+}
+function weekStart(d = new Date()) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return ymd(x); }
+
+/* ---------------- shell ---------------- */
+const VIEWS = [["today", "Today"], ["pipeline", "Pipeline"], ["people", "People"], ["insights", "Insights"]];
+const view = () => { const h = location.hash.slice(1); return VIEWS.some(v => v[0] === h) ? h : "today"; };
+function shell() {
+  document.body.innerHTML = `
+  <div class="shell">
+    <aside class="side">
+      <div class="logo"><b>J</b>Jx CRM</div>
+      <nav class="nav" aria-label="Main">${VIEWS.map(([k, n]) => `<a href="#${k}" data-v="${k}">${I[k]}<span>${n}</span><span class="n" hidden></span></a>`).join("")}</nav>
+      <div class="spacer"></div>
+      <a class="btn ghost" href="#" data-act="data" style="justify-content:flex-start">${I.data}Data and sync</a>
+      <a class="btn ghost" href="#" data-act="keys" style="justify-content:flex-start">${I.key}Shortcuts</a>
+      <p class="mini" id="modeNote"></p>
+    </aside>
+    <div class="main">
+      <div class="top">
+        <button class="search" type="button" data-act="palette">${I.search}<span>Search or jump to…</span><kbd>⌘K</kbd></button>
+        <span class="sp"></span>
+        <button class="btn hide-m" type="button" data-act="sync" id="syncBtn" hidden>${I.mail}Sync Gmail</button>
+        <button class="btn pri" type="button" data-act="add">${I.plus}<span>Add</span></button>
+      </div>
+      <div id="banner"></div>
+      <main id="view" tabindex="-1"><p class="empty">Loading…</p></main>
+    </div>
+  </div>
+  <nav class="tabbar" aria-label="Main">
+    ${VIEWS.slice(0, 2).map(([k, n]) => `<a href="#${k}" data-v="${k}">${I[k]}${n}</a>`).join("")}
+    <button type="button" class="plus" data-act="add" aria-label="Add"><span>${I.plus}</span></button>
+    ${VIEWS.slice(2).map(([k, n]) => `<a href="#${k}" data-v="${k}">${I[k]}${n}</a>`).join("")}
+  </nav>
+  <div id="drawerRoot"></div><div id="modalRoot"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>`;
+}
+
+function render() {
+  if (!S.ready) return;
+  const v = view();
+  document.querySelectorAll("[data-v]").forEach(a => a.dataset.v === v ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  const due = apps().filter(a => { const x = nextFor(a); return x && x.k !== "ok"; }).length + people().filter(c => { const x = personDue(c); return x && x.k !== "ok"; }).length;
+  document.querySelectorAll('.nav [data-v="today"] .n').forEach(n => { n.hidden = !due; n.textContent = due; });
+  $("#syncBtn").hidden = !(S.mcp && S.sample);
+  $("#modeNote").textContent = S.mode === "claude" ? "Synced to your Claude account." : "Saved in this browser. Nothing leaves your device unless you use Claude.";
+  $("#banner").innerHTML = S.mode === "web" && S.meta.demo ? `<div class="banner"><span><b>You're looking at sample data.</b> Every company and person here is made up. Click around, drag cards, press ⌘K.</span><button class="btn light" type="button" data-act="fresh">Start my own CRM</button><button class="btn line" type="button" data-act="data">Import data</button></div>` : "";
+  ({ today: vToday, pipeline: vPipe, people: vPeople, insights: vInsights })[v]();
+  if (S.drawer) drawRefresh();
+}
+
+/* ---------------- Today ---------------- */
+function vToday() {
+  const A = apps(), act = A.filter(a => ACTIVE.includes(a.stage));
+  const todo = act.map(a => ({ a, x: nextFor(a) })).filter(o => o.x && o.x.k !== "ok").sort((p, q) => (p.x.k === "late" ? 0 : 1) - (q.x.k === "late" ? 0 : 1) || p.x.d.localeCompare(q.x.d));
+  const soon = act.map(a => ({ a, x: nextFor(a) })).filter(o => o.x && o.x.k === "ok").sort((p, q) => p.x.d.localeCompare(q.x.d)).slice(0, 6);
+  const ppl = people().map(c => ({ c, x: personDue(c) })).filter(o => o.x).sort((p, q) => p.x.d.localeCompare(q.x.d)).slice(0, 6);
+  const ws = weekStart(), lws = plus(ws, -7);
+  const thisW = A.filter(a => a.applied && a.applied >= ws).length, lastW = A.filter(a => a.applied && a.applied >= lws && a.applied < ws).length;
+  const sent = A.filter(a => a.stage !== "wishlist" && a.applied), replied = sent.filter(a => a.stage !== "applied");
+  const goal = +S.meta.goal || 10, pct = Math.min(100, Math.round(thisW / goal * 100));
+  const h = new Date().getHours(), hi = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  const name = S.meta.name ? ", " + S.meta.name : S.mode === "claude" ? ", Jx" : "";
+  const nTodo = todo.length + ppl.filter(o => o.x.k !== "ok").length;
+  if (!A.length && !people().length) {
+    $("#view").innerHTML = `<div class="head"><div><div class="eyebrow">${esc(new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }))}</div><h1>${hi}${esc(name)}. Let's set up your CRM.</h1><p>Bring in what you already track, or add your first application.</p></div></div>
+    <div class="grid g2"><div class="panel stack"><div class="sec"><h2>Import</h2></div>${S.mcp ? `<button class="btn pri" type="button" data-act="notion">Import from my Notion tracker</button>` : ""}<button class="btn" type="button" data-act="data">Import a CSV or backup file</button></div>
+    <div class="panel stack"><div class="sec"><h2>Start fresh</h2></div><button class="btn" type="button" data-act="add">Add an application</button><button class="btn" type="button" data-act="newperson">Add a person</button></div></div>`;
+    return;
+  }
+  $("#view").innerHTML = `
+  <div class="head"><div><div class="eyebrow">${esc(new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }))}</div>
+    <h1>${hi}${esc(name)}.<br>${nTodo ? plural(nTodo, "thing") + " need" + (nTodo === 1 ? "s" : "") + " you today." : "You're all caught up."}</h1></div></div>
+  <div class="stats">
+    <div class="stat"><b>${act.length}</b><span>open applications</span></div>
+    <div class="stat ${nTodo ? "hot" : ""}"><b>${nTodo}</b><span>to do today</span></div>
+    <div class="stat"><b>${thisW}</b><span>sent this week</span>${lastW || thisW ? `<em class="${thisW >= lastW ? "up" : "down"}">${thisW >= lastW ? "▲" : "▼"} ${Math.abs(thisW - lastW)}</em>` : ""}</div>
+    <div class="stat"><b>${sent.length ? Math.round(replied.length / sent.length * 100) : 0}%</b><span>got a reply</span></div>
+  </div>
+  <div class="grid g-today">
+    <div class="stack">
+      <section class="panel"><div class="sec"><h2>Focus</h2><small>overdue first</small></div>
+        ${todo.length || ppl.some(o => o.x.k !== "ok") ? `<div class="list">${todo.map(o => item(o.a, o.x)).join("")}${ppl.filter(o => o.x.k !== "ok").map(o => personItem(o.c, o.x)).join("")}</div>` : `<div class="empty"><b>Nothing urgent.</b>A good moment to reach out to someone new.</div>`}
+      </section>
+      <section class="panel"><div class="sec"><h2>Coming up</h2></div>
+        ${soon.length ? `<div class="list">${soon.map(o => item(o.a, o.x)).join("")}</div>` : `<div class="empty">No dates in the next weeks.</div>`}
+      </section>
+    </div>
+    <div class="stack">
+      <section class="panel"><div class="sec"><h2>Weekly goal</h2><small>since Monday</small></div>
+        <div class="goal"><div class="ring" style="--p:${pct}"><i>${thisW}</i></div><div><b>${thisW} of ${goal} applications</b><p>${thisW >= goal ? "Goal reached. Spend the rest of the week on follow-ups and people." : plural(goal - thisW, "more application") + " to hit your goal."}</p><button class="btn sm" type="button" data-act="goal">Change goal</button></div></div>
+      </section>
+      <section class="panel"><div class="sec"><h2>Activity</h2><small>last 16 weeks</small></div>${heatmap()}</section>
+      <section class="panel"><div class="sec"><h2>Keep in touch</h2><small><a href="#people">All people</a></small></div>
+        ${ppl.filter(o => o.x.k === "ok").length ? `<div class="list">${ppl.filter(o => o.x.k === "ok").map(o => personItem(o.c, o.x)).join("")}</div>` : `<div class="empty">Set a reminder on a person to see them here.</div>`}
+      </section>
+    </div>
+  </div>`;
+}
+function item(a, x) { return `<button class="item" type="button" data-app="${esc(a.id)}">${av(a.company)}<span><span class="t">${esc(a.company)}</span><span class="s">${esc(a.role || "Role not named")}</span></span><span class="end">${pill(x)}</span></button>`; }
+function personItem(c, x) { return `<button class="item" type="button" data-person="${esc(c.id)}">${av(c.name, "round")}<span><span class="t">${esc(c.name)}</span><span class="s">${esc([c.title, c.company].filter(Boolean).join(" · "))}</span></span><span class="end">${pill({ ...x, t: x.k === "ok" ? "Reach out " + x.t : "Reach out · " + x.t })}</span></button>`; }
+const pill = x => x ? `<span class="pill ${x.k}">${esc(x.t)}</span>` : "";
+function heatmap() {
+  const m = activityByDay(), end = new Date(), start = new Date(end); start.setDate(end.getDate() - 7 * 16 + 1 - ((end.getDay() + 6) % 7) + 6);
+  const s0 = new Date(start); s0.setDate(s0.getDate() - ((s0.getDay() + 6) % 7));
+  const cells = []; let total = 0;
+  for (let d = new Date(s0); d <= end; d.setDate(d.getDate() + 1)) { const k = ymd(d), n = m[k] || 0; total += n; cells.push(`<i data-l="${n === 0 ? 0 : n < 2 ? 1 : n < 4 ? 2 : n < 6 ? 3 : 4}" title="${esc(fmt(k) + ": " + plural(n, "action"))}"></i>`); }
+  return `<div class="heat" role="img" aria-label="${plural(total, "action")} in the last 16 weeks">${cells.join("")}</div><div class="heat-legend">${plural(total, "action")} logged <span style="flex:1"></span>Less ${[0, 1, 2, 3, 4].map(l => `<i class="" style="background:${l ? `color-mix(in srgb,var(--acc) ${[0, 30, 55, 80, 100][l]}%,var(--raise))` : "var(--raise)"}"></i>`).join("")} More</div>`;
+}
+
+/* ---------------- Pipeline ---------------- */
+function filtered() {
+  const q = S.q.toLowerCase();
+  return apps().filter(a => (!q || [a.company, a.role, a.contact, a.location, a.notes, a.source].join(" ").toLowerCase().includes(q)) &&
+    (S.filter === "all" || (S.filter === "due" ? (nextFor(a) && nextFor(a).k !== "ok") : S.filter === "high" ? a.priority === "High" : true)));
+}
+function vPipe() {
+  const A = filtered(), closed = S.layout === "table" || S.showClosed;
+  const cols = STAGES.filter(s => (closed || !["rejected", "closed"].includes(s.k)) && (s.k !== "wishlist" || A.some(a => a.stage === "wishlist")));
+  const open = A.filter(a => ACTIVE.includes(a.stage)).length, shut = A.filter(a => ["rejected", "closed"].includes(a.stage)).length;
+  const sortBy = { applied: (p, q) => (q.applied || "").localeCompare(p.applied || ""), company: (p, q) => p.company.localeCompare(q.company), stage: (p, q) => STAGES.findIndex(s => s.k === p.stage) - STAGES.findIndex(s => s.k === q.stage) }[S.sort];
+  $("#view").innerHTML = `
+  <div class="head"><div><h1>Pipeline</h1><p>${plural(open, "open application")}${shut ? `, ${shut} closed` : ""}. Drag a card to move it, or open it for the details.</p></div>
+    <div class="chipbar" style="margin:0">${["board", "table"].map(l => `<button class="chip" type="button" data-layout="${l}" aria-pressed="${S.layout === l}">${l === "board" ? "Board" : "Table"}</button>`).join("")}</div></div>
+  <div class="chipbar">
+    <input id="q" type="search" placeholder="Filter…" value="${esc(S.q)}" aria-label="Filter applications">
+    ${[["all", "All"], ["due", "Needs action"], ["high", "High priority"]].map(([k, n]) => `<button class="chip" type="button" data-filter="${k}" aria-pressed="${S.filter === k}">${n}</button>`).join("")}
+    ${S.layout === "board" ? `<button class="chip" type="button" data-act="closed" aria-pressed="${!!S.showClosed}">Show closed</button>` : ""}
+  </div>
+  ${S.layout === "board" ? `<div class="board" id="board">${cols.map(s => { const L = A.filter(a => a.stage === s.k).sort(sortBy || ((p, q) => 0)); return `<div class="col" data-stage="${s.k}" style="--c:${s.c}"><h3>${s.n}<span>${L.length}</span></h3>${L.slice(0, 60).map(card).join("")}${L.length > 60 ? `<p class="more">${L.length - 60} more, use the filter</p>` : ""}${!L.length ? `<p class="more">Drop here</p>` : ""}</div>`; }).join("")}</div>`
+    : `<div class="panel scroll"><table><thead><tr>${[["company", "Company"], ["stage", "Stage"], ["applied", "Applied"]].map(([k, n]) => `<th><button type="button" data-sort="${k}">${n}${S.sort === k ? " ↓" : ""}</button></th>`).join("")}<th class="hm">Next</th><th class="hm">Source</th></tr></thead><tbody>
+      ${A.sort(sortBy).map(a => `<tr class="click" data-app="${esc(a.id)}"><td><div style="display:flex;gap:10px;align-items:center">${av(a.company)}<div><b>${esc(a.company)}</b><div class="note">${esc(a.role)}</div></div></div></td><td><span class="pill dot" style="--c:${SC[a.stage]}">${esc(SN[a.stage])}</span></td><td>${esc(fmt(a.applied))}</td><td class="hm">${pill(nextFor(a))}</td><td class="hm">${esc(a.source)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">Nothing matches.</td></tr>`}</tbody></table></div>`}`;
+  const q = $("#q"); q.oninput = () => { S.q = q.value; const p = q.selectionStart; vPipe(); const n = $("#q"); n.focus(); n.setSelectionRange(p, p); };
+  if (S.layout === "board") dnd();
+}
+function card(a) {
+  const x = nextFor(a), d = since(a.applied);
+  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}" aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill late" style="background:var(--acc-soft);color:var(--acc-ink)">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}</div></div>`;
+}
+// pointer-based drag and drop: works with mouse, pen and touch (long press)
+function dnd() {
+  const board = $("#board"); if (!board) return;
+  let drag = null;
+  board.addEventListener("pointerdown", e => {
+    const c = e.target.closest(".card"); if (!c || e.button) return;
+    const start = { x: e.clientX, y: e.clientY, t: Date.now() };
+    drag = { c, start, on: false, id: c.dataset.app, timer: e.pointerType === "touch" ? setTimeout(() => begin(e), 260) : null };
+  });
+  const begin = e => {
+    if (!drag || drag.on) return; drag.on = true;
+    const r = drag.c.getBoundingClientRect(), g = drag.c.cloneNode(true);
+    g.classList.add("ghost-card"); g.style.width = r.width + "px"; g.style.left = r.left + "px"; g.style.top = r.top + "px";
+    drag.g = g; drag.dx = (e.clientX ?? drag.start.x) - r.left; drag.dy = (e.clientY ?? drag.start.y) - r.top;
+    document.body.append(g); drag.c.classList.add("drag"); navigator.vibrate?.(8);
+  };
+  const move = e => {
+    if (!drag) return;
+    if (!drag.on) { if (Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) > 6) { if (e.pointerType === "touch") { clearTimeout(drag.timer); drag = null; return; } begin(e); } else return; }
+    e.preventDefault();
+    drag.g.style.left = e.clientX - drag.dx + "px"; drag.g.style.top = e.clientY - drag.dy + "px";
+    const col = document.elementsFromPoint(e.clientX, e.clientY).find(el => el.classList?.contains("col"));
+    board.querySelectorAll(".col.over").forEach(x => x !== col && x.classList.remove("over")); col?.classList.add("over"); drag.col = col;
+    const br = board.getBoundingClientRect(); if (e.clientX > br.right - 40) board.scrollLeft += 12; if (e.clientX < br.left + 40) board.scrollLeft -= 12;
+  };
+  const up = () => {
+    if (!drag) return; clearTimeout(drag.timer);
+    const d = drag; drag = null;
+    if (!d.on) { openApp(d.id); return; }
+    d.g.remove(); d.c.classList.remove("drag"); board.querySelectorAll(".col.over").forEach(x => x.classList.remove("over"));
+    const to = d.col?.dataset.stage; if (to && S.apps[d.id] && S.apps[d.id].stage !== to) moveStage(d.id, to);
+  };
+  board.addEventListener("pointermove", move, { passive: false });
+  const cancel = () => { if (drag) { clearTimeout(drag.timer); drag.g?.remove(); drag.c.classList.remove("drag"); drag = null; } };
+  if (dnd.off) dnd.off();
+  addEventListener("pointerup", up); addEventListener("pointercancel", cancel);
+  dnd.off = () => { removeEventListener("pointerup", up); removeEventListener("pointercancel", cancel); };
+  board.addEventListener("contextmenu", e => { if (e.target.closest(".card")) e.preventDefault(); });
+  board.addEventListener("keydown", e => { const c = e.target.closest(".card"); if (c && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openApp(c.dataset.app); } });
+}
+function moveStage(id, to) {
+  const old = S.apps[id], o = { ...old, log: [...(old.log || [])] };
+  o.stage = to; if (MOVED.includes(to)) o.everScreen = true;
+  if (to !== "wishlist" && !o.applied) o.applied = today();
+  o.log.push({ d: today(), t: `Moved to ${SN[to]}`, k: "stage" }); o.lastTouch = today();
+  save("apps", id, o);
+  toast(`${old.company} moved to ${SN[to]}`, () => save("apps", id, old));
+}
+
+/* ---------------- People ---------------- */
+function vPeople() {
+  const q = (S.pq || "").toLowerCase();
+  const L = people().filter(c => !q || [c.name, c.company, c.title, c.kind, c.email, c.notes].join(" ").toLowerCase().includes(q))
+    .sort((a, b) => (nextTouch(a) || "9").localeCompare(nextTouch(b) || "9") || a.name.localeCompare(b.name));
+  const appsBy = {}; apps().forEach(a => { if (a.contactId) appsBy[a.contactId] = (appsBy[a.contactId] || 0) + 1; });
+  $("#view").innerHTML = `
+  <div class="head"><div><h1>People</h1><p>The recruiters, hiring managers and friends who move your search forward. Pick how often to keep in touch, and they come back to Today when it's time.</p></div><button class="btn pri" type="button" data-act="newperson">${I.plus}New person</button></div>
+  <div class="chipbar"><input id="pq" type="search" placeholder="Filter people…" value="${esc(S.pq || "")}" aria-label="Filter people"></div>
+  ${L.length ? `<div class="people">${L.map(c => { const w = warmth(c), x = personDue(c); return `<button class="person" type="button" data-person="${esc(c.id)}">
+    <span class="row">${av(c.name, "round lg")}<span><span class="t">${esc(c.name)}</span><br><span class="s">${esc([c.title, c.company].filter(Boolean).join(" · "))}</span></span></span>
+    <span class="warm" title="Relationship warmth" style="--c:${w > .6 ? "var(--ok)" : w > .3 ? "var(--warn)" : "var(--acc)"}"><i style="width:${Math.round(w * 100)}%"></i></span>
+    <span class="foot"><span>${esc(c.kind || "")}${appsBy[c.id] ? " · " + plural(appsBy[c.id], "application") : ""}</span><span>${x ? pill(x) : c.last ? "Talked " + esc(rel(c.last)) : ""}</span></span></button>`; }).join("")}</div>`
+    : `<div class="panel empty"><b>No people yet.</b>Add the recruiter from your last interview, or a friend who works somewhere you like.</div>`}`;
+  const i = $("#pq"); i.oninput = () => { S.pq = i.value; const p = i.selectionStart; vPeople(); const n = $("#pq"); n.focus(); n.setSelectionRange(p, p); };
+}
+
+/* ---------------- Insights ---------------- */
+function vInsights() {
+  const A = apps().filter(a => a.stage !== "wishlist" && a.applied), n = A.length;
+  const past = A.filter(a => MOVED.includes(a.stage) || a.everScreen).length, iv = A.filter(a => ["interview", "offer"].includes(a.stage)).length, of = A.filter(a => a.stage === "offer").length;
+  const rej = A.filter(a => a.stage === "rejected"), silent = A.filter(a => a.stage === "applied" && since(a.applied) >= NUDGE);
+  const times = rej.map(a => { const l = (a.log || []).filter(l => /reject/i.test(l.t)).pop(); const m = (a.notes || "").match(/(\d{4}-\d{2}-\d{2}): Rejection/); const d = l ? l.d : m && m[1]; return d ? since(a.applied, pd(d)) : null; }).filter(x => x != null && x >= 0).sort((a, b) => a - b);
+  const med = times.length ? times[Math.floor(times.length / 2)] : null;
+  const wk = {}; A.forEach(a => { const k = weekStart(pd(a.applied)); wk[k] = (wk[k] || 0) + 1; });
+  const weeks = Object.entries(wk).sort().slice(-10);
+  const fam = [["Founder's Associate", /founder|entrepreneur in residence|chief of staff/i], ["Product", /product (manager|owner|designer)|\bpm\b|product$/i], ["Marketing and GTM", /marketing|gtm|growth|brand|social|content|events/i], ["Sales and BizDev", /business development|sales|bdr|sdr|partner|commercial|revenue/i], ["Project and Ops", /project|operations|coordinator|process|office/i], ["Consulting and Analyst", /consult|analyst|strategy|innovation|venture/i]]
+    .map(([l, r]) => { const L = A.filter(a => r.test(a.role || "")); return [l, L.length, L.filter(a => MOVED.includes(a.stage) || a.everScreen).length]; }).filter(r => r[1]).sort((a, b) => b[2] / b[1] - a[2] / a[1]);
+  const src = {}; A.forEach(a => { const s = a.source || "Not set"; src[s] = src[s] || [0, 0]; src[s][0]++; if (MOVED.includes(a.stage) || a.everScreen) src[s][1]++; });
+  const srcs = Object.entries(src).sort((a, b) => b[1][0] - a[1][0]).slice(0, 6);
+  const best = fam.find(f => f[1] >= 2);
+  const bar = (l, v, max, c, right) => `<div class="bar"><span>${esc(l)}</span><span class="tr"><i data-w="${max ? Math.max(3, v / max * 100) : 0}" style="--c:${c || "var(--ink)"}"></i></span><b>${right ?? v}</b></div>`;
+  $("#view").innerHTML = `
+  <div class="head"><div><h1>${n ? `${Math.round(past / n * 100)}% of your applications get past the first step.` : "Insights show up after your first applications."}</h1>
+    <p>${n ? [`${plural(rej.length, "rejection")} so far, ${silent.length} still silent after ${NUDGE} days.`, med != null ? `A no usually arrives ${med} days after you apply.` : "", best ? `${best[0]} roles answer you best.` : ""].filter(Boolean).join(" ") : ""}</p></div></div>
+  <div class="stats"><div class="stat"><b>${n}</b><span>sent</span></div><div class="stat"><b>${past}</b><span>past first step</span></div><div class="stat"><b>${iv}</b><span>interviews</span></div><div class="stat"><b>${of}</b><span>offers</span></div></div>
+  <div class="grid g2">
+    <section class="panel"><div class="sec"><h2>Funnel</h2></div><div class="funnel">${[["Applied", n, "#2f5fe0"], ["Past first step", past, "#c98a00"], ["Interview", iv, "#c8371e"], ["Offer", of, "#1d8a52"]].map(([l, v, c], i) => `<div class="fstep" style="--c:${c};margin-inline:${i * 4}%"><span>${l}</span><span>${v} <small>${n && i ? Math.round(v / n * 100) + "%" : ""}</small></span></div>`).join("")}</div></section>
+    <section class="panel"><div class="sec"><h2>Applications per week</h2></div><div class="bars">${weeks.map(([k, v]) => bar("Week of " + fmt(k), v, Math.max(...weeks.map(w => w[1])))).join("") || '<p class="empty">No data yet.</p>'}</div></section>
+    <section class="panel"><div class="sec"><h2>What gets replies</h2><small>by role family</small></div><div class="bars">${fam.map(([l, s, p]) => bar(l, p, s, "var(--acc)", Math.round(p / s * 100) + "%")).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of applications in each family that moved past the first step.</p></section>
+    <section class="panel"><div class="sec"><h2>Where you apply</h2><small>sent · moved on</small></div><div class="bars">${srcs.map(([l, [s, p]]) => bar(l, s, n, "var(--ink)", s)).join("")}</div></section>
+  </div>`;
+  requestAnimationFrame(() => document.querySelectorAll(".bar i[data-w]").forEach(i => i.style.width = i.dataset.w + "%"));
+}
+
+/* ---------------- drawer ---------------- */
+function openApp(id, pre) { S.drawer = { type: "app", id: id || null, tab: "details", pre: pre || null, ai: null }; drawOpen(); }
+function openPerson(id, pre) { S.drawer = { type: "person", id: id || null, tab: "details", pre: pre || null, ai: null }; drawOpen(); }
+function drawClose() {
+  const d = $(".drawer"), s = $(".scrim"); S.drawer = null;
+  if (!d) return; d.classList.remove("on"); s.classList.remove("on"); setTimeout(() => { $("#drawerRoot").innerHTML = ""; }, 260);
+  S.lastFocus?.focus?.();
+}
+function drawOpen() {
+  S.lastFocus = document.activeElement;
+  $("#drawerRoot").innerHTML = `<div class="scrim" data-act="closedrawer"></div><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle"></aside>`;
+  drawRefresh(true);
+  requestAnimationFrame(() => { $(".scrim").classList.add("on"); $(".drawer").classList.add("on"); $(".drawer [data-focus]")?.focus(); });
+}
+function drawRefresh(first) {
+  const D = S.drawer, el = $(".drawer"); if (!D || !el) return;
+  if (!first && el.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; // don't wipe a field being typed in
+  const isApp = D.type === "app", rec = D.id ? (isApp ? S.apps[D.id] : S.contacts[D.id]) : (D.pre || (isApp ? { stage: "applied", applied: today() } : { kind: "Network", every: 30, last: today() }));
+  if (D.id && !rec) { drawClose(); return; }
+  const title = isApp ? (rec.company || "New application") : (rec.name || "New person");
+  const sub = isApp ? (rec.role || "") : [rec.title, rec.company].filter(Boolean).join(" · ");
+  const tabs = D.id ? [["details", "Details"], ["timeline", "Timeline"], ["claude", "Claude"]] : [["details", "Details"]];
+  el.innerHTML = `
+  <div class="dh">${av(title, isApp ? "lg" : "round lg")}<div><h2 id="dTitle">${esc(title)}</h2><div class="s">${esc(sub)}</div></div><button class="btn ghost x" type="button" data-act="closedrawer" aria-label="Close">${I.x}</button></div>
+  ${isApp && D.id ? `<div style="padding:0 20px 14px"><div class="stages" role="group" aria-label="Stage">${STAGES.map(s => `<button type="button" data-stage-set="${s.k}" style="--c:${s.c}" aria-pressed="${rec.stage === s.k}">${s.n}</button>`).join("")}</div></div>` : ""}
+  ${!isApp && D.id ? `<div style="padding:0 20px 14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm pri" type="button" data-act="contacted">Talked today</button>${rec.email ? `<a class="btn sm" href="mailto:${esc(rec.email)}">${I.mail}Email</a>` : ""}${okUrl(rec.linkedin) ? `<a class="btn sm" href="${esc(rec.linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""}</div>` : ""}
+  <div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${D.tab === k}">${n}</button>`).join("")}</div>
+  <div class="db" id="dBody">${D.tab === "details" ? (isApp ? appForm(rec) : personForm(rec)) : D.tab === "timeline" ? timeline(rec) : claudeTab(rec, isApp)}</div>
+  <div class="df">${D.id ? `<button class="btn ghost" type="button" data-act="delete">Delete</button>` : ""}<span class="sp"></span>${D.tab === "details" ? `<button class="btn" type="button" data-act="closedrawer">Cancel</button><button class="btn pri" type="submit" form="dForm">Save</button>` : `<button class="btn" type="button" data-act="closedrawer">Done</button>`}</div>`;
+  const f = $("#dForm"); if (f) f.onsubmit = e => { e.preventDefault(); isApp ? saveApp(f) : savePerson(f); };
+}
+const fld = (k, label, v, type = "text", extra = "") => `<label class="f">${label}<input name="${k}" type="${type}" value="${esc(v || "")}" ${extra}></label>`;
+function appForm(a) {
+  const ppl = people().sort((p, q) => p.name.localeCompare(q.name));
+  return `<form id="dForm" class="stack" style="gap:12px">
+    <div class="f2">${fld("company", "Company", a.company, "text", "required data-focus")}${fld("role", "Role", a.role)}</div>
+    ${!S.drawer.id ? `<label class="f">Stage<select name="stage">${STAGES.map(s => `<option value="${s.k}" ${a.stage === s.k ? "selected" : ""}>${s.n}</option>`).join("")}</select></label>` : ""}
+    <div class="f2">${fld("applied", "Applied on", a.applied, "date")}<label class="f">Priority<select name="priority">${["", "High", "Medium", "Low"].map(p => `<option ${a.priority === p ? "selected" : ""} value="${p}">${p || "None"}</option>`).join("")}</select></label>
+    ${fld("followUp", "Next follow-up", a.followUp, "date")}${fld("interview", "Interview", a.interview, "date")}
+    <label class="f">Contact<input name="contact" list="pplList" value="${esc(a.contact || "")}" placeholder="Name"></label>${fld("contactEmail", "Contact email", a.contactEmail, "email")}
+    ${fld("source", "Source", a.source, "text", 'list="srcList"')}${fld("location", "Location", a.location)}
+    ${fld("salary", "Salary", a.salary)}${fld("url", "Job link", a.url, "url", 'placeholder="https://"')}</div>
+    <label class="f">Notes<textarea name="notes" placeholder="What matters about this one?">${esc(a.notes || "")}</textarea></label>
+    ${a.notion && okUrl(a.notion) ? `<a class="note" href="${esc(a.notion)}" target="_blank" rel="noopener">Open in Notion</a>` : ""}
+    <datalist id="pplList">${ppl.map(p => `<option value="${esc(p.name)}">${esc(p.company || "")}</option>`).join("")}</datalist>
+    <datalist id="srcList">${["LinkedIn", "Indeed", "Company Website", "Xing", "Referral", "Recruiter", "join.com"].map(s => `<option value="${s}">`).join("")}</datalist></form>`;
+}
+function personForm(c) {
+  const linked = S.drawer.id ? apps().filter(a => a.contactId === S.drawer.id) : [];
+  return `<form id="dForm" class="stack" style="gap:12px">
+    <div class="f2">${fld("name", "Name", c.name, "text", "required data-focus")}${fld("company", "Company", c.company)}${fld("title", "Title", c.title)}
+    <label class="f">Type<select name="kind">${KINDS.map(k => `<option ${c.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+    ${fld("email", "Email", c.email, "email")}${fld("linkedin", "LinkedIn", c.linkedin, "url", 'placeholder="https://linkedin.com/in/…"')}
+    ${fld("last", "Last talked", c.last, "date")}<label class="f">Keep in touch<select name="every">${CADENCE.map(([v, n]) => `<option value="${v}" ${+(c.every || 0) === v ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
+    <label class="f">Notes<textarea name="notes" placeholder="How you met, what they care about, what you promised">${esc(c.notes || "")}</textarea></label>
+    ${linked.length ? `<div><div class="sec"><h2 style="font-size:16px">Applications</h2></div><div class="list">${linked.map(a => item(a, nextFor(a))).join("")}</div></div>` : ""}</form>`;
+}
+function timeline(r) {
+  const L = (r.log || []).slice().reverse();
+  return `<form class="logrow" id="logForm"><input name="t" placeholder="Log a call, email or note…" aria-label="New timeline entry" data-focus><button class="btn pri" type="submit">Add</button></form>
+  <div class="timeline">${L.map(l => `<div class="tl"><i class="k-${esc(l.k || "note")}"></i><div><b>${esc(l.t)}</b><small>${esc(fmt(l.d))} · ${esc(rel(l.d))}</small></div></div>`).join("") || '<p class="empty">Nothing logged yet.</p>'}</div>`;
+}
+const PROMPTS = {
+  app: [["follow", "Follow-up email", "A short nudge that asks about next steps"], ["prep", "Interview prep", "Likely questions, your angles, questions to ask"], ["thanks", "Thank-you note", "Send within a day of an interview"], ["research", "Company brief", "What they do and why the role exists"]],
+  person: [["checkin", "Check-in message", "A warm note that isn't asking for anything"], ["ask", "Referral ask", "Ask for an intro, politely and specifically"], ["prep", "Meeting prep", "What to ask and remember before you talk"]],
+};
+function claudeTab(r, isApp) {
+  const D = S.drawer;
+  if (!S.ai) return `<div class="empty"><b>Claude isn't connected here.</b>${S.mode === "web" ? "The site owner can turn it on with Vercel AI Gateway." : ""}</div>`;
+  return `<div class="aipick">${PROMPTS[isApp ? "app" : "person"].map(([k, n, s]) => `<button type="button" data-ai="${k}"><b>${n}</b><span>${s}</span></button>`).join("")}</div>
+  ${D.ai ? `<div class="ai ${D.ai.wait ? "wait" : ""}" id="aiOut">${esc(D.ai.text)}</div>${D.ai.wait ? "" : `<div class="aiacts"><button class="btn sm" type="button" data-act="copyai">Copy</button>${D.ai.mail ? (S.mcp && D.ai.to ? `<button class="btn sm" type="button" data-act="gmaildraft">${I.mail}Save as Gmail draft</button>` : D.ai.to ? `<a class="btn sm" href="mailto:${esc(D.ai.to)}?subject=${encodeURIComponent(D.ai.subject || "")}&body=${encodeURIComponent(D.ai.body || "")}">${I.mail}Open in mail app</a>` : "") : ""}<button class="btn sm ghost" type="button" data-ai="${esc(D.ai.kind)}">Try again</button></div>${D.ai.mail && !D.ai.to ? '<p class="note">Add a contact email on Details to send it from here.</p>' : ""}`}` : `<p class="note">Claude writes from this record and its timeline. Nothing is sent without you.</p>`}`;
+}
+async function runAI(kind) {
+  const D = S.drawer, isApp = D.type === "app", r = isApp ? S.apps[D.id] : S.contacts[D.id]; if (!r) return;
+  const link = isApp && r.contactId && S.contacts[r.contactId];
+  const ctx = isApp ? `Company: ${r.company}\nRole: ${r.role}\nStage: ${SN[r.stage]}\nApplied: ${r.applied}\nContact: ${r.contact} ${r.contactEmail || (link && link.email) || ""}\nNotes: ${r.notes}\nTimeline: ${(r.log || []).map(l => l.d + " " + l.t).join("; ")}`
+    : `Name: ${r.name}\nTitle: ${r.title}\nCompany: ${r.company}\nRelationship: ${r.kind}\nLast talked: ${r.last}\nNotes: ${r.notes}\nTimeline: ${(r.log || []).map(l => l.d + " " + l.t).join("; ")}`;
+  const mail = ["follow", "thanks", "checkin", "ask"].includes(kind);
+  const ask = {
+    follow: "Write a follow-up email about this application. Mention the role by name, give one concrete reason they fit, and ask one clear question about next steps. Under 110 words.",
+    thanks: "Write a thank-you email after an interview for this role. Reference something specific from the notes if there is anything, restate interest in one line. Under 100 words.",
+    checkin: "Write a warm check-in message to this person that asks for nothing. Reference what you know about them. Under 80 words.",
+    ask: "Write a message asking this person for a referral or an intro, specific about the kind of role, easy to say no to. Under 110 words.",
+    prep: isApp ? "Prepare for an interview. Give: what the company likely does and why this role exists (say when unsure), the five questions they will most likely ask with a one-line angle for each drawn from the background, and three sharp questions to ask them." : "Prepare for a conversation with this person: three things to remember, three good questions, and one way to be useful to them.",
+    research: "Write a short brief on this company: what it likely does, business model, stage, why this role exists, and what to check before applying. Say clearly what you are unsure about.",
+  }[kind];
+  const to = isApp ? (r.contactEmail || (link && link.email) || "") : (r.email || "");
+  D.ai = { kind, wait: true, text: "Claude is writing…", mail, to }; drawRefresh(true);
+  const base = `You help ${ME()}. Today is ${today()}. Warm, direct and confident, no flattery, no placeholders in brackets (if a name is unknown, greet the team). English, unless the company or person is clearly German-speaking, then German.\n\n${ask}\n\n${ctx}`;
+  try {
+    if (mail) { const j = await aiJSON(base + '\n\nReply as JSON {"subject":"","body":""}.'); Object.assign(D.ai, { wait: false, subject: j.subject, body: j.body, text: "Subject: " + j.subject + "\n\n" + j.body }); }
+    else { const t = await aiText(base + "\n\nPlain text, short lines, no markdown symbols.", txt => { if (S.drawer === D) { const o = $("#aiOut"); if (o) o.textContent = txt; } }); Object.assign(D.ai, { wait: false, text: t }); }
+  } catch (e) { Object.assign(D.ai, { wait: false, mail: false, text: aiErr(e) }); }
+  if (S.drawer === D) drawRefresh(true);
+}
+async function saveApp(f) {
+  const D = S.drawer, id = D.id || uid("a_"), old = S.apps[id] || { log: [] }, o = { ...old, log: [...(old.log || [])] };
+  for (const [k, v] of new FormData(f)) o[k] = String(v).trim();
+  if (!o.company) return toast("Add a company name");
+  if (!o.stage) o.stage = old.stage || "applied";
+  if (!D.id) o.log.push({ d: today(), t: o.stage === "wishlist" ? "Saved to wishlist" : "Applied" });
+  if (o.contact) { const hit = people().find(p => p.name.toLowerCase() === o.contact.toLowerCase()); if (hit) { o.contactId = hit.id; if (!o.contactEmail && hit.email) o.contactEmail = hit.email; } else { const cid = uid("c_"); o.contactId = cid; await save("contacts", cid, { name: o.contact, company: o.company, email: o.contactEmail || "", kind: "Recruiter", last: today(), every: 0, log: [{ d: today(), t: "Added via " + o.company }] }, true); } } else o.contactId = "";
+  if (MOVED.includes(o.stage)) o.everScreen = true;
+  drawClose(); await save("apps", id, o); toast(D.id ? "Saved" : o.company + " added");
+}
+async function savePerson(f) {
+  const D = S.drawer, id = D.id || uid("c_"), old = S.contacts[id] || { log: [] }, o = { ...old, log: [...(old.log || [])] };
+  for (const [k, v] of new FormData(f)) o[k] = String(v).trim();
+  if (!o.name) return toast("Add a name");
+  o.every = +o.every || 0; delete o.next;
+  if (!D.id) o.log.push({ d: today(), t: "Added" });
+  drawClose(); await save("contacts", id, o); toast(D.id ? "Saved" : o.name + " added");
+}
+
+/* ---------------- modals ---------------- */
+function modal(html, cls = "") { S.lastFocus = document.activeElement; $("#modalRoot").innerHTML = `<div class="modal" data-act="closemodal"><div class="box ${cls}" role="dialog" aria-modal="true">${html}</div></div>`; setTimeout(() => $("#modalRoot [data-focus]")?.focus(), 30); }
+function closeModal() { $("#modalRoot").innerHTML = ""; S.lastFocus?.focus?.(); }
+
+function addModal() {
+  modal(`<div class="bd"><h2>Add to your CRM</h2>
+    <p class="note" style="margin:0">${S.ai ? "Paste a job post, a confirmation email or a LinkedIn profile. Claude fills in the record and you check it before it saves." : "Start a new record."}</p>
+    ${S.ai ? `<textarea id="paste" placeholder="Paste text here…" style="min-height:150px" data-focus></textarea>` : ""}</div>
+    <div class="ft"><button class="btn" type="button" data-act="blankapp">Blank application</button><button class="btn" type="button" data-act="newperson">Blank person</button><span class="sp"></span>${S.ai ? `<button class="btn pri" type="button" data-act="parse">${I.spark}Fill with Claude</button>` : ""}</div>`);
+}
+async function parsePaste(btn) {
+  const t = $("#paste").value.trim(); if (!t) return toast("Paste something first");
+  btn.disabled = true; btn.lastChild.textContent = "Reading…";
+  try {
+    const r = await aiJSON(`Turn the text below into one CRM record. Today is ${today()}. Reply as JSON: {"kind":"application"|"person","company":"","role":"","stage":"wishlist|applied|screening|interview|offer|rejected","applied":"YYYY-MM-DD or empty","interview":"YYYY-MM-DD or empty","contact":"","contactEmail":"","name":"","title":"","email":"","linkedin":"","location":"","salary":"","url":"","notes":"one or two short sentences: what matters, next steps, deadlines"}. A job post not yet applied to is wishlist; a confirmation email is applied; a profile of a person is kind person. Leave unknown fields empty, never invent.\n\nTEXT:\n${t.slice(0, 12000)}`);
+    closeModal();
+    if (r.kind === "person") openPerson(null, { name: r.name || r.contact, company: r.company, title: r.title, email: r.email || r.contactEmail, linkedin: okUrl(r.linkedin) ? r.linkedin : "", notes: r.notes, kind: "Network", every: 30, last: today() });
+    else openApp(null, { company: r.company, role: r.role, stage: SN[r.stage] ? r.stage : "applied", applied: r.applied || (r.stage === "wishlist" ? "" : today()), interview: r.interview, contact: r.contact, contactEmail: r.contactEmail, location: r.location, salary: r.salary, url: okUrl(r.url) ? r.url : "", notes: r.notes });
+  } catch (e) { toast(aiErr(e)); btn.disabled = false; btn.lastChild.textContent = "Fill with Claude"; }
+}
+
+function dataModal() {
+  modal(`<div class="bd"><h2>Data and sync</h2>
+    ${S.mode === "claude" ? `<div class="stack" style="gap:10px"><b>Connectors</b>
+      <button class="btn" type="button" data-act="notion">Import from my Notion tracker</button>
+      <button class="btn" type="button" data-act="sync">${I.mail}Sync from Gmail</button></div>` : ""}
+    <div class="stack" style="gap:10px"><b>Import</b>
+      <label class="btn" style="cursor:pointer">Import a CSV (Notion, Huntr, Teal or a spreadsheet)<input type="file" accept=".csv,text/csv" id="csvIn" hidden></label>
+      <label class="btn" style="cursor:pointer">Restore a backup (.json)<input type="file" accept=".json,application/json" id="jsonIn" hidden></label></div>
+    <div class="stack" style="gap:10px"><b>Export</b>
+      <button class="btn" type="button" data-act="export">Download a backup</button>
+      <button class="btn" type="button" data-act="exportcsv">Download applications as CSV</button></div>
+    ${S.mode === "web" ? `<div class="stack" style="gap:10px"><b>This browser</b><button class="btn" type="button" data-act="fresh">Start empty</button><button class="btn" type="button" data-act="demo">Load the sample data</button></div>` : ""}
+    <p class="note" style="margin:0">${S.mode === "web" ? "Your CRM lives in this browser. Download a backup now and then." : "Your CRM is stored in your Claude account and only you can see it."}</p></div>
+    <div class="ft"><button class="btn" type="button" data-act="closemodal">Close</button></div>`);
+  $("#csvIn").onchange = e => readFile(e.target.files[0], importCSV);
+  $("#jsonIn").onchange = e => readFile(e.target.files[0], importJSON);
+}
+function readFile(f, fn) { if (!f) return; const r = new FileReader(); r.onload = () => fn(String(r.result)); r.readAsText(f); }
+function download(name, text, type) {
+  try { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.append(a); a.click(); a.remove(); }
+  catch { navigator.clipboard?.writeText(text).then(() => toast("Copied to clipboard instead")); }
+  if (S.mode === "claude") navigator.clipboard?.writeText(text).then(() => toast("Copied to your clipboard. Paste it into a file to keep it."), () => {});
+}
+function csvParse(t) {
+  const rows = []; let r = [], f = "", q = false;
+  for (let i = 0; i < t.length; i++) { const c = t[i];
+    if (q) { if (c === '"' && t[i + 1] === '"') { f += '"'; i++; } else if (c === '"') q = false; else f += c; }
+    else if (c === '"') q = true; else if (c === ",") { r.push(f); f = ""; } else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; r.push(f); rows.push(r); r = []; f = ""; } else f += c; }
+  if (f || r.length) { r.push(f); rows.push(r); }
+  return rows.filter(x => x.some(v => v.trim()));
+}
+function toDate(s) { s = String(s || "").trim(); if (!s) return ""; let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return m[0]; m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/); if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`; const d = new Date(s); return isNaN(d) ? "" : ymd(d); }
+const STATUS = s => { s = String(s || "").toLowerCase(); return /offer/.test(s) ? "offer" : /interview/.test(s) ? "interview" : /review|screen|assess|hold|phone/.test(s) ? "screening" : /reject|declin|no$/.test(s) ? "rejected" : /fill|clos|withdr|archiv/.test(s) ? "closed" : /wish|saved|bookmark|interest/.test(s) ? "wishlist" : "applied"; };
+async function importCSV(text) {
+  const rows = csvParse(text); if (rows.length < 2) return toast("That file has no rows");
+  const h = rows[0].map(x => x.trim().toLowerCase().replace(/^\ufeff/, ""));
+  const col = (...names) => h.findIndex(x => names.some(n => x === n || x.includes(n)));
+  const ix = { company: col("company", "organization", "employer"), role: col("role", "job title", "position", "title"), status: col("status", "stage"), applied: col("application date", "date applied", "applied"), followUp: col("follow"), interview: col("interview"), contact: col("contact person", "contact name", "contact"), email: col("contact email", "email"), url: col("job url", "url", "link"), source: col("source"), location: col("location"), salary: col("salary"), notes: col("notes", "description"), priority: col("priority") };
+  if (ix.company < 0) return toast("Couldn't find a Company column");
+  const A = {}; const g = (r, k) => ix[k] >= 0 ? (r[ix[k]] || "").trim() : "";
+  for (const r of rows.slice(1)) { const company = g(r, "company"); if (!company) continue; const stage = STATUS(g(r, "status")); const applied = toDate(g(r, "applied"));
+    A[uid("i_")] = { company, role: g(r, "role"), stage, applied, followUp: toDate(g(r, "followUp")), interview: toDate(g(r, "interview")), contact: g(r, "contact"), contactEmail: g(r, "email"), url: okUrl(g(r, "url")) ? g(r, "url") : "", source: g(r, "source"), location: g(r, "location"), salary: g(r, "salary"), notes: g(r, "notes"), priority: g(r, "priority"), everScreen: MOVED.includes(stage), log: [{ d: applied || today(), t: "Imported (" + (g(r, "status") || "no status") + ")" }] }; }
+  if (S.meta.demo) await clearAll();
+  closeModal(); await saveMany("apps", A); toast(`Imported ${Object.keys(A).length} applications`);
+}
+async function importJSON(text) {
+  let j; try { j = JSON.parse(text); } catch { return toast("That isn't a backup file"); }
+  if (!j.apps) return toast("That isn't a backup file");
+  closeModal(); if (S.meta.demo) await clearAll();
+  await saveMany("apps", j.apps); await saveMany("contacts", j.contacts || {}); if (j.meta) await saveMeta({ ...j.meta, demo: false });
+  toast("Backup restored");
+}
+async function clearAll() {
+  if (S.db) { for (const id of Object.keys(S.apps)) await S.db.doc("apps/" + id).delete().catch(() => {}); for (const id of Object.keys(S.contacts)) await S.db.doc("contacts/" + id).delete().catch(() => {}); }
+  S.apps = {}; S.contacts = {}; S.meta = { ...S.meta, demo: false }; if (!S.db) webSave();
+}
+
+/* Notion import (Claude only) */
+const FROM_NOTION = { "Application Received": "applied", "Under Review": "screening", "Assessment Required": "screening", "On Hold": "screening", "Interview Scheduled": "interview", "Offer Received": "offer", "Rejected": "rejected", "Position Filled": "closed" };
+async function importNotion(btn) {
+  if (!S.mcp) return toast("The Notion connector isn't available here");
+  if (btn) { btn.disabled = true; btn.textContent = "Reading Notion…"; }
+  try {
+    const q = `SELECT url, Company, Role, Status, Priority, Location, "Application Source" AS src, "date:Application Date:start" AS applied, "date:Follow-up Date:start" AS fu, "date:Interview Date:start" AS iv, "Contact Person" AS cp, "Contact Email" AS ce, "Job URL" AS j, "Salary Range" AS sal, Notes FROM "${NOTION_DS}" LIMIT 1000`;
+    const r = await S.mcp.callTool("Notion", "notion-query-data-sources", { data: { mode: "sql", data_source_urls: [NOTION_DS], query: q } });
+    const rows = (payloadOf(r) || {}).results || []; if (!rows.length) throw new Error("Notion returned no rows");
+    const A = {}, C = {}, key = {}; people().forEach(c => key[(c.name + "|" + (c.company || "")).toLowerCase()] = c.id);
+    let add = 0, upd = 0;
+    for (const x of rows) {
+      const nid = String(x.url || "").split("/").pop().replace(/[^a-z0-9]/gi, "").slice(-32); if (!nid) continue;
+      const id = "n_" + nid, st = FROM_NOTION[x.Status] || "applied", old = S.apps[id];
+      if (old) { if (old.notionStatus !== x.Status) { A[id] = { ...old, stage: st, notionStatus: x.Status, notes: x.Notes || old.notes, followUp: x.fu || old.followUp, log: [...(old.log || []), { d: today(), t: "Notion: " + x.Status, k: "stage" }] }; upd++; } continue; }
+      let contactId = "";
+      if (x.cp) { const k = (x.cp + "|" + x.Company).toLowerCase(); contactId = key[k]; if (!contactId) { contactId = "c_" + nid; key[k] = contactId; C[contactId] = { name: x.cp, company: x.Company || "", email: x.ce && !/noreply|no-reply|jobs@|careers@|recruiting@|talent|bewerbung|hr@|cv@|info@|mailbox/i.test(x.ce) ? x.ce : "", kind: "Recruiter", last: x.applied || "", every: 0, log: [{ d: x.applied || today(), t: "From Notion" }] }; } }
+      const log = [{ d: x.applied || today(), t: "Applied" }]; for (const m of String(x.Notes || "").matchAll(/(\d{4}-\d{2}-\d{2}): ([^.]+)/g)) if (m[1] !== x.applied) log.push({ d: m[1], t: m[2].slice(0, 90), k: /reject|interview|assessment|offer|filled/i.test(m[2]) ? "stage" : /email/i.test(m[2]) ? "mail" : "note" });
+      A[id] = { company: x.Company || "Unknown", role: x.Role || "", stage: st, notionStatus: x.Status, priority: x.Priority || "", location: x.Location || "", source: x.src || "", applied: x.applied || "", followUp: x.fu || "", interview: x.iv || "", contact: x.cp || "", contactId, contactEmail: x.ce || "", url: okUrl(x.j) ? x.j : "", salary: x.sal || "", notes: x.Notes || "", notion: okUrl(x.url) ? x.url : "", everScreen: MOVED.includes(st) || /assessment|questionnaire|still in the running/i.test(x.Notes || ""), log: log.sort((p, q) => p.d.localeCompare(q.d)), lastTouch: log[log.length - 1].d };
+      add++;
+    }
+    closeModal(); toast(`Saving ${add + upd} applications…`);
+    await saveMany("contacts", C); await saveMany("apps", A);
+    toast(`Imported ${add} new, updated ${upd}, added ${plural(Object.keys(C).length, "person")}`);
+  } catch (e) { toast("Notion import failed: " + (e.message || e.code || e)); if (btn) { btn.disabled = false; btn.textContent = "Import from my Notion tracker"; } }
+}
+
+/* Gmail sync (Claude only) */
+const ATS = "(personio OR ashbyhq OR greenhouse OR myworkday OR workday OR join.com OR smartrecruiters OR teamtailor OR workable OR lever OR recruitee OR bamboohr OR deel OR dvinci OR successfactors OR jobylon OR hrworks OR talentadore)";
+function syncModal() {
+  if (!S.mcp || !S.sample) return toast("Gmail sync works inside Claude");
+  modal(`<div class="bd"><h2>Updates from Gmail</h2><p class="note" id="syncNote" style="margin:0">Reading your recent application emails…</p><div class="synclist" id="syncList"></div></div>
+  <div class="ft"><label class="f" style="flex-direction:row;display:flex;gap:8px;align-items:center">Look back<select id="syncDays" style="width:auto">${[3, 7, 14, 30].map(d => `<option value="${d}" ${d === 7 ? "selected" : ""}>${d} days</option>`).join("")}</select></label><button class="btn" type="button" data-act="resync">Re-read</button><span class="sp"></span><button class="btn pri" type="button" data-act="applysync" id="applySync" disabled>Apply selected</button></div>`);
+  readSync();
+}
+async function readSync() {
+  const note = $("#syncNote"), list = $("#syncList"), ap = $("#applySync"); ap.disabled = true; list.innerHTML = ""; note.textContent = "Reading your recent application emails…";
+  try {
+    const d = $("#syncDays").value;
+    const r = await S.mcp.callTool("Gmail", "search_threads", { query: `newer_than:${d}d -in:sent (from:${ATS} OR subject:(application OR bewerbung OR interview OR candidacy OR "your application" OR assessment OR offer))`, pageSize: 50, view: "THREAD_VIEW_MINIMAL" });
+    const th = (payloadOf(r) || {}).threads || [], seen = new Set(S.meta.seen || []);
+    const mails = th.filter(t => !seen.has(t.id)).map(t => { const m = (t.messages || []).slice(-1)[0] || {}; const dn = (m.addressDisplayNames || []).find(x => x.emailAddress === m.sender); return { threadId: t.id, date: (m.date || "").slice(0, 10), from: (dn ? dn.displayName + " " : "") + "<" + (m.sender || "") + ">", subject: m.subject || t.subject || "", snippet: (m.snippet || t.snippet || "").slice(0, 300) }; });
+    if (!mails.length) { note.textContent = th.length ? "Every recent email is already in your CRM." : "No application emails in this period."; return; }
+    note.textContent = `Claude is matching ${plural(mails.length, "email")} to your pipeline…`;
+    const open = apps().filter(a => a.stage !== "wishlist").slice(0, 400).map(a => ({ id: a.id, company: a.company, role: a.role, stage: a.stage }));
+    const res = await S.sample.json(`You update a job-search CRM from emails. Today is ${today()}.\nEXISTING applications:\n${JSON.stringify(open)}\n\nEMAILS:\n${JSON.stringify(mails)}\n\nFor each email choose: "new" (confirmation for a company and role not in the list), "update" (news on an existing one: rejection → rejected, interview invite → interview, assessment or questionnaire or video screen → screening, offer → offer, position filled → closed, plain confirmation → keep its stage; give appId), or "ignore" (alerts, newsletters, anything else).\nReply JSON only: {"items":[{"threadId":"","action":"new|update|ignore","appId":"","company":"","role":"","stage":"applied|screening|interview|offer|rejected|closed","contact":"a real person's name or empty","date":"YYYY-MM-DD","summary":"max 15 words, include any deadline"}]}`, { modelTier: "default" });
+    const items = (res.items || []).filter(i => i.action !== "ignore" && mails.some(m => m.threadId === i.threadId));
+    S.sync = { items, all: mails.map(m => m.threadId) }; ap.disabled = false;
+    if (!items.length) { note.textContent = `Nothing new: the ${plural(mails.length, "email")} were alerts or newsletters.`; ap.textContent = "Mark as read"; return; }
+    note.textContent = `${plural(items.length, "update")} found. Untick anything that looks wrong.`;
+    list.innerHTML = items.map((i, n) => { const ex = i.appId && S.apps[i.appId]; return `<label><input type="checkbox" checked id="sy${n}"><span><b>${i.action === "new" ? "New · " : ""}${esc(ex ? ex.company : i.company)}</b> <span class="pill dot" style="--c:${SC[i.stage] || "#888"}">${esc(SN[i.stage] || i.stage)}</span><br><span class="note">${esc(i.summary)} · ${esc(fmt(i.date))}</span></span></label>`; }).join("");
+  } catch (e) { note.textContent = "Sync failed: " + aiErr(e); }
+}
+async function applySync() {
+  const { items = [], all = [] } = S.sync || {}, A = {};
+  items.forEach((i, n) => { if (!$("#sy" + n)?.checked) return; const st = SN[i.stage] ? i.stage : "applied", d = i.date || today();
+    if (i.action === "update" && S.apps[i.appId]) { const o = A[i.appId] || { ...S.apps[i.appId], log: [...(S.apps[i.appId].log || [])] }; if (o.stage !== st && st !== "applied") { o.stage = st; if (MOVED.includes(st)) o.everScreen = true; } o.log.push({ d, t: i.summary, k: "mail" }); o.lastTouch = d; o.notes = ((o.notes || "") + "\n" + d + ": " + i.summary).trim(); if (i.contact && !o.contact) o.contact = i.contact; A[i.appId] = o; }
+    else if (i.action === "new") A[uid("g_")] = { company: i.company || "Unknown", role: i.role || "", stage: st, applied: d, contact: i.contact || "", notes: d + ": " + i.summary, log: [{ d, t: i.summary, k: "mail" }], lastTouch: d }; });
+  closeModal(); await saveMany("apps", A); await saveMeta({ seen: [...new Set([...(S.meta.seen || []), ...all])].slice(-600), lastSync: new Date().toISOString() });
+  toast(`Applied ${plural(Object.keys(A).length, "update")}`);
+}
+
+/* command palette */
+function palette() {
+  modal(`<div class="pal"><input id="palQ" placeholder="Search people, companies, actions…" aria-label="Search" autocomplete="off" data-focus><ul id="palL" role="listbox"></ul></div>`, "");
+  let sel = 0, items = [];
+  const acts = [
+    ["New application", "add", I.plus, "N"], ["New person", "newperson", I.people, "P"],
+    ...VIEWS.map(([k, n]) => ["Go to " + n, "go:" + k, I.go, String(VIEWS.findIndex(v => v[0] === k) + 1)]),
+    ["Data and sync", "data", I.data, ""], ...(S.mcp ? [["Sync from Gmail", "sync", I.mail, ""]] : []), ["Keyboard shortcuts", "keys", I.key, "?"],
+  ];
+  const draw = () => {
+    const q = $("#palQ").value.trim().toLowerCase();
+    const A = apps().filter(a => !q || (a.company + " " + a.role).toLowerCase().includes(q)).slice(0, q ? 8 : 4).map(a => ({ g: "Applications", h: av(a.company), t: a.company, s: SN[a.stage], run: () => { closeModal(); openApp(a.id); } }));
+    const P = people().filter(c => !q || (c.name + " " + c.company).toLowerCase().includes(q)).slice(0, q ? 6 : 3).map(c => ({ g: "People", h: av(c.name, "round"), t: c.name, s: c.company, run: () => { closeModal(); openPerson(c.id); } }));
+    const X = acts.filter(a => !q || a[0].toLowerCase().includes(q)).map(a => ({ g: "Actions", h: `<span class="ic">${a[2]}</span>`, t: a[0], s: a[3], run: () => { closeModal(); act(a[1]); } }));
+    items = q ? [...A, ...P, ...X] : [...X.slice(0, 4), ...A, ...P];
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    let g = ""; $("#palL").innerHTML = items.map((it, i) => (it.g !== g ? `<li class="grp" role="presentation">${(g = it.g)}</li>` : "") + `<li role="option" id="po${i}" aria-selected="${i === sel}" data-i="${i}">${it.h}<span>${esc(it.t)}</span><small>${esc(it.s || "")}</small></li>`).join("") || '<li class="grp">No matches</li>';
+    $("#palQ").setAttribute("aria-activedescendant", "po" + sel); $("#po" + sel)?.scrollIntoView({ block: "nearest" });
+  };
+  $("#palQ").oninput = () => { sel = 0; draw(); };
+  $("#palQ").onkeydown = e => { if (e.key === "ArrowDown") { sel = (sel + 1) % items.length; draw(); e.preventDefault(); } else if (e.key === "ArrowUp") { sel = (sel - 1 + items.length) % items.length; draw(); e.preventDefault(); } else if (e.key === "Enter") { items[sel]?.run(); e.preventDefault(); } };
+  $("#palL").onclick = e => { const li = e.target.closest("[data-i]"); if (li) items[+li.dataset.i].run(); };
+  draw();
+}
+function keysModal() {
+  modal(`<div class="bd"><h2>Keyboard shortcuts</h2><div class="keys">${[["⌘ K or /", "Search and commands"], ["N", "New application"], ["P", "New person"], ["1 2 3 4", "Today, Pipeline, People, Insights"], ["Esc", "Close"], ["?", "This list"]].map(([k, t]) => `<span>${k.split(" ").map(x => x === "or" ? "or" : `<kbd>${x}</kbd>`).join(" ")}</span><span>${t}</span>`).join("")}</div></div><div class="ft"><button class="btn" type="button" data-act="closemodal" data-focus>Close</button></div>`);
+}
+function goalModal() {
+  modal(`<form class="bd" id="goalF"><h2>Weekly goal</h2><label class="f">Applications per week<input name="g" type="number" min="1" max="100" value="${+S.meta.goal || 10}" data-focus></label>${S.mode === "web" ? fld("name", "Your first name (for the greeting)", S.meta.name) : ""}</form><div class="ft"><button class="btn" type="button" data-act="closemodal">Cancel</button><button class="btn pri" type="submit" form="goalF">Save</button></div>`);
+  $("#goalF").onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); const p = { goal: Math.max(1, +f.get("g") || 10) }; if (f.has("name")) p.name = String(f.get("name")).trim(); closeModal(); saveMeta(p); };
+}
+
+/* ---------------- actions ---------------- */
+async function act(a, el) {
+  if (a.startsWith("go:")) { location.hash = a.slice(3); return; }
+  switch (a) {
+    case "add": return addModal();
+    case "blankapp": closeModal(); return openApp(null);
+    case "newperson": closeModal(); return openPerson(null);
+    case "parse": return parsePaste(el);
+    case "palette": return palette();
+    case "keys": return keysModal();
+    case "goal": return goalModal();
+    case "data": return dataModal();
+    case "sync": closeModal(); return syncModal();
+    case "resync": return readSync();
+    case "applysync": return applySync();
+    case "notion": return importNotion(el);
+    case "closemodal": return closeModal();
+    case "closedrawer": return drawClose();
+    case "closed": S.showClosed = !S.showClosed; return render();
+    case "fresh": closeModal(); { const old = { apps: S.apps, contacts: S.contacts, meta: S.meta }; await clearAll(); S.meta.demo = false; webSave(); render(); toast("Your CRM is empty and ready", () => { Object.assign(S, old); webSave(); render(); }); } return;
+    case "demo": closeModal(); Object.assign(S, demoData()); webSave(); render(); return toast("Sample data loaded");
+    case "export": return download(`jx-crm-backup-${today()}.json`, JSON.stringify({ apps: S.apps, contacts: S.contacts, meta: { goal: S.meta.goal, name: S.meta.name } }, null, 2), "application/json");
+    case "exportcsv": { const cols = ["company", "role", "stage", "applied", "followUp", "interview", "contact", "contactEmail", "source", "location", "salary", "priority", "url", "notes"]; const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`; return download(`jx-crm-applications-${today()}.csv`, [cols.join(","), ...apps().map(a => cols.map(c => q(c === "stage" ? SN[a.stage] : a[c])).join(","))].join("\n"), "text/csv"); }
+    case "delete": {
+      const D = S.drawer; if (!el.classList.contains("del-confirm")) { el.classList.add("del-confirm"); el.textContent = "Click again to delete"; return; }
+      drawClose(); return remove(D.type === "app" ? "apps" : "contacts", D.id);
+    }
+    case "contacted": { const id = S.drawer.id, o = { ...S.contacts[id], log: [...(S.contacts[id].log || [])] }; o.last = today(); delete o.next; o.log.push({ d: today(), t: "Talked" }); await save("contacts", id, o); return toast(`Logged. Next reminder ${o.every ? rel(plus(today(), o.every)) : "not set"}`); }
+    case "copyai": try { await navigator.clipboard.writeText(S.drawer.ai.text); toast("Copied"); } catch { toast("Select the text to copy it"); } return;
+    case "gmaildraft": {
+      const D = S.drawer, ai = D.ai; el.disabled = true;
+      try { await S.mcp.callTool("Gmail", "create_draft", { to: [ai.to], subject: ai.subject, body: ai.body });
+        const col = D.type === "app" ? "apps" : "contacts", o = { ...bucket(col)[D.id] }; o.log = [...(o.log || []), { d: today(), t: "Email draft saved in Gmail", k: "mail" }];
+        if (D.type === "app" && (!o.followUp || o.followUp <= today())) o.followUp = plus(today(), 7);
+        await save(col, D.id, o); toast("Saved in Gmail drafts. Not sent.");
+      } catch (e) { el.disabled = false; toast("Gmail draft failed: " + (e.message || e.code || e)); }
+      return;
+    }
+  }
+}
+
+/* ---------------- events ---------------- */
+function bind() {
+  document.addEventListener("click", e => {
+    const t = e.target;
+    const actEl = t.closest("[data-act]");
+    if (actEl && !(actEl.classList.contains("modal") && t !== actEl) && !(actEl.classList.contains("scrim") && t !== actEl)) { e.preventDefault(); act(actEl.dataset.act, actEl); return; }
+    const ap = t.closest("[data-app]"); if (ap && !ap.classList.contains("card")) { closeModal(); openApp(ap.dataset.app); return; }
+    const pe = t.closest("[data-person]"); if (pe) { openPerson(pe.dataset.person); return; }
+    const tab = t.closest("[data-tab]"); if (tab) { S.drawer.tab = tab.dataset.tab; drawRefresh(true); $(".drawer [data-focus]")?.focus() || tab.focus(); return; }
+    const ss = t.closest("[data-stage-set]"); if (ss) { const k = ss.dataset.stageSet; if (S.apps[S.drawer.id].stage !== k) moveStage(S.drawer.id, k); return; }
+    const ai = t.closest("[data-ai]"); if (ai) { runAI(ai.dataset.ai); return; }
+    const lay = t.closest("[data-layout]"); if (lay) { S.layout = lay.dataset.layout; render(); return; }
+    const fil = t.closest("[data-filter]"); if (fil) { S.filter = fil.dataset.filter; render(); return; }
+    const so = t.closest("[data-sort]"); if (so) { S.sort = so.dataset.sort; render(); return; }
+  });
+  document.addEventListener("submit", async e => {
+    if (e.target.id !== "logForm") return; e.preventDefault();
+    const v = e.target.t.value.trim(); if (!v) return;
+    const D = S.drawer, col = D.type === "app" ? "apps" : "contacts", o = { ...bucket(col)[D.id] };
+    o.log = [...(o.log || []), { d: today(), t: v }]; o.lastTouch = today(); if (col === "contacts") { o.last = today(); delete o.next; }
+    if (col === "apps" && o.followUp && o.followUp <= today()) o.followUp = "";
+    await save(col, D.id, o); drawRefresh(true); $("#logForm input")?.focus();
+  });
+  document.addEventListener("keydown", e => {
+    const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#modalRoot").innerHTML ? closeModal() : palette(); return; }
+    if (e.key === "Escape") { if ($("#modalRoot").innerHTML) closeModal(); else if (S.drawer) drawClose(); return; }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey || $("#modalRoot").innerHTML) return;
+    if (e.key === "/") { e.preventDefault(); palette(); }
+    else if (e.key === "n") { e.preventDefault(); openApp(null); }
+    else if (e.key === "p") { e.preventDefault(); openPerson(null); }
+    else if (e.key === "?") keysModal();
+    else if (/^[1-4]$/.test(e.key) && !S.drawer) location.hash = VIEWS[+e.key - 1][0];
+  });
+  addEventListener("hashchange", () => { render(); $("#view")?.focus({ preventScroll: true }); scrollTo(0, 0); });
+}
+
+/* ---------------- boot ---------------- */
+async function boot() {
+  shell(); bind();
+  const inClaude = !!(window.claude && window.claude.use);
+  if (!inClaude) {
+    S.mode = "web"; const j = webLoad();
+    Object.assign(S, j || demoData()); if (!j) webSave();
+    S.ready = true; render();
+    fetch("/api/ai").then(r => r.ok ? r.json() : null).then(j => { if (j && j.ok) { S.ai = true; render(); } }).catch(() => {});
+    return;
+  }
+  S.mode = "claude";
+  claude.use("sample").then(s => { if (s) { S.sample = s; S.ai = true; render(); } });
+  claude.use("mcp").then(m => { if (m) { S.mcp = m; render(); } });
+  const fallback = setTimeout(() => { if (!S.ready) { S.mode = "web"; Object.assign(S, webLoad() || { apps: {}, contacts: {}, meta: {} }); S.ready = true; render(); toast("Couldn't reach your CRM database. Showing this browser's copy."); } }, 10000);
+  const db = await claude.use("db");
+  if (!db) { clearTimeout(fallback); S.mode = "web"; Object.assign(S, webLoad() || { apps: {}, contacts: {}, meta: {} }); S.ready = true; render(); return; }
+  S.db = db; let got = 0;
+  const done = () => { if (++got >= 3 && !S.ready) { clearTimeout(fallback); S.ready = true; render(); } };
+  const sub = (col, fn) => db.collection(col).onSnapshot(snap => { const m = {}; snap.docs.forEach(d => m[d.id] = d.data()); fn(m); if (S.ready) render(); else done(); }, e => { toast("Database error: " + (e.message || e.code || e)); done(); });
+  sub("apps", m => S.apps = m);
+  sub("contacts", m => S.contacts = m);
+  sub("meta", m => S.meta = { ...(m.sync || {}), ...(m.prefs || {}) });
+}
+boot();
