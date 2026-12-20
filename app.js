@@ -6,13 +6,13 @@ import { demoData } from "./demo.js";
 
 /* ---------------- constants ---------------- */
 const STAGES = [
-  { k: "wishlist", n: "Wishlist", c: "#8a8178" },
-  { k: "applied", n: "Applied", c: "#2f5fe0" },
-  { k: "screening", n: "Screening", c: "#c98a00" },
-  { k: "interview", n: "Interview", c: "#c8371e" },
-  { k: "offer", n: "Offer", c: "#1d8a52" },
-  { k: "rejected", n: "Rejected", c: "#7d756c" },
-  { k: "closed", n: "Closed", c: "#7d756c" },
+  { k: "wishlist", n: "Wishlist", c: "var(--muted)" },
+  { k: "applied", n: "Applied", c: "var(--m1)" },
+  { k: "screening", n: "Screening", c: "var(--m3)" },
+  { k: "interview", n: "Interview", c: "var(--m2)" },
+  { k: "offer", n: "Offer", c: "var(--good)" },
+  { k: "rejected", n: "Rejected", c: "var(--muted)" },
+  { k: "closed", n: "Closed", c: "var(--muted)" },
 ];
 const SN = Object.fromEntries(STAGES.map(s => [s.k, s.n]));
 const SC = Object.fromEntries(STAGES.map(s => [s.k, s.c]));
@@ -151,6 +151,16 @@ function activityByDay() {
 }
 function weekStart(d = new Date()) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return ymd(x); }
 
+/* ---------------- theme ---------------- */
+const THEME_KEY = "jxcrm.theme";
+const getTheme = () => { try { return localStorage.getItem(THEME_KEY) || "system"; } catch { return "system"; } };
+function setTheme(t) {
+  if (t === "system") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = t;
+  try { localStorage.setItem(THEME_KEY, t); } catch {}
+  document.querySelectorAll("[data-theme-set]").forEach(b => b.setAttribute("aria-pressed", b.dataset.themeSet === t));
+}
+const themeSeg = () => `<div class="seg sq" role="group" aria-label="Theme">${[["system", "System"], ["light", "Light"], ["dark", "Dark"]].map(([k, n]) => `<button type="button" class="sq" data-theme-set="${k}" aria-pressed="${getTheme() === k}">${n}</button>`).join("")}</div>`;
+
 /* ---------------- shell ---------------- */
 const VIEWS = [["today", "Today"], ["pipeline", "Pipeline"], ["people", "People"], ["insights", "Insights"]];
 const view = () => { const h = location.hash.slice(1); return VIEWS.some(v => v[0] === h) ? h : "today"; };
@@ -163,6 +173,7 @@ function shell() {
       <div class="spacer"></div>
       <a class="btn ghost" href="#" data-act="data" style="justify-content:flex-start">${I.data}Data and sync</a>
       <a class="btn ghost" href="#" data-act="keys" style="justify-content:flex-start">${I.key}Shortcuts</a>
+      <div class="themebox">${themeSeg()}</div>
       <p class="mini" id="modeNote"></p>
     </aside>
     <div class="main">
@@ -193,7 +204,7 @@ function render() {
   document.querySelectorAll('.nav [data-v="today"] .n').forEach(n => { n.hidden = !due; n.textContent = due; });
   $("#syncBtn").hidden = !(S.mcp && S.sample);
   $("#modeNote").textContent = S.mode === "claude" ? "Synced to your Claude account." : "Saved in this browser. Nothing leaves your device unless you use Claude.";
-  $("#banner").innerHTML = S.mode === "web" && S.meta.demo ? `<div class="banner"><span><b>You're looking at sample data.</b> Every company and person here is made up. Click around, drag cards, press ⌘K.</span><button class="btn light" type="button" data-act="fresh">Start my own CRM</button><button class="btn line" type="button" data-act="data">Import data</button></div>` : "";
+  $("#banner").innerHTML = S.mode === "web" && S.meta.demo ? `<div class="banner"><span><b>You're looking at sample data.</b> Every company and person here is made up. Click around, drag cards, press ⌘K.</span><button class="btn pri" type="button" data-act="fresh">Start my own CRM</button><button class="btn" type="button" data-act="data">Import data</button></div>` : "";
   ({ today: vToday, pipeline: vPipe, people: vPeople, insights: vInsights })[v]();
   if (S.drawer) drawRefresh();
 }
@@ -223,15 +234,15 @@ function vToday() {
   <div class="stats">
     <div class="stat"><b>${act.length}</b><span>open applications</span></div>
     <div class="stat ${nTodo ? "hot" : ""}"><b>${nTodo}</b><span>to do today</span></div>
-    <div class="stat"><b>${thisW}</b><span>sent this week</span>${lastW || thisW ? `<em class="${thisW >= lastW ? "up" : "down"}">${thisW >= lastW ? "▲" : "▼"} ${Math.abs(thisW - lastW)}</em>` : ""}</div>
-    <div class="stat"><b>${sent.length ? Math.round(replied.length / sent.length * 100) : 0}%</b><span>got a reply</span></div>
+    <div class="stat"><b>${thisW}</b><span>sent this week</span>${lastW || thisW ? `<em class="${thisW >= lastW ? "up" : "down"}">${thisW >= lastW ? "+" : "−"}${Math.abs(thisW - lastW)} vs last week</em>` : ""}</div>
+    <div class="stat"><b class="num">${sent.length ? Math.round(replied.length / sent.length * 100) + "%" : "n/a"}</b><span>got a reply</span></div>
   </div>
   <div class="grid g-today">
     <div class="stack">
       <section class="panel"><div class="sec"><h2>Focus</h2><small>overdue first</small></div>
         ${todo.length || ppl.some(o => o.x.k !== "ok") ? `<div class="list">${todo.map(o => item(o.a, o.x)).join("")}${ppl.filter(o => o.x.k !== "ok").map(o => personItem(o.c, o.x)).join("")}</div>` : `<div class="empty"><b>Nothing urgent.</b>A good moment to reach out to someone new.</div>`}
       </section>
-      <section class="panel"><div class="sec"><h2>Coming up</h2></div>
+      <section class="panel"><div class="sec"><h2>Coming up</h2><small>dates ahead</small></div>
         ${soon.length ? `<div class="list">${soon.map(o => item(o.a, o.x)).join("")}</div>` : `<div class="empty">No dates in the next weeks.</div>`}
       </section>
     </div>
@@ -254,7 +265,7 @@ function heatmap() {
   const s0 = new Date(start); s0.setDate(s0.getDate() - ((s0.getDay() + 6) % 7));
   const cells = []; let total = 0;
   for (let d = new Date(s0); d <= end; d.setDate(d.getDate() + 1)) { const k = ymd(d), n = m[k] || 0; total += n; cells.push(`<i data-l="${n === 0 ? 0 : n < 2 ? 1 : n < 4 ? 2 : n < 6 ? 3 : 4}" title="${esc(fmt(k) + ": " + plural(n, "action"))}"></i>`); }
-  return `<div class="heat" role="img" aria-label="${plural(total, "action")} in the last 16 weeks">${cells.join("")}</div><div class="heat-legend">${plural(total, "action")} logged <span style="flex:1"></span>Less ${[0, 1, 2, 3, 4].map(l => `<i class="" style="background:${l ? `color-mix(in srgb,var(--acc) ${[0, 30, 55, 80, 100][l]}%,var(--raise))` : "var(--raise)"}"></i>`).join("")} More</div>`;
+  return `<div class="heat" role="img" aria-label="${plural(total, "action")} in the last 16 weeks">${cells.join("")}</div><div class="heat-legend">${plural(total, "action")} logged <span style="flex:1"></span>Less ${[0, 1, 2, 3, 4].map(l => `<i class="" style="background:${l ? `color-mix(in srgb,var(--accent) ${[0, 30, 55, 80, 100][l]}%,var(--raise))` : "var(--raise)"}"></i>`).join("")} More</div>`;
 }
 
 /* ---------------- Pipeline ---------------- */
@@ -270,7 +281,7 @@ function vPipe() {
   const sortBy = { applied: (p, q) => (q.applied || "").localeCompare(p.applied || ""), company: (p, q) => p.company.localeCompare(q.company), stage: (p, q) => STAGES.findIndex(s => s.k === p.stage) - STAGES.findIndex(s => s.k === q.stage) }[S.sort];
   $("#view").innerHTML = `
   <div class="head"><div><h1>Pipeline</h1><p>${plural(open, "open application")}${shut ? `, ${shut} closed` : ""}. Drag a card to move it, or open it for the details.</p></div>
-    <div class="chipbar" style="margin:0">${["board", "table"].map(l => `<button class="chip" type="button" data-layout="${l}" aria-pressed="${S.layout === l}">${l === "board" ? "Board" : "Table"}</button>`).join("")}</div></div>
+    <div class="seg" role="group" aria-label="Layout" style="width:auto">${["board", "table"].map(l => `<button type="button" data-layout="${l}" aria-pressed="${S.layout === l}">${l === "board" ? "Board" : "Table"}</button>`).join("")}</div></div>
   <div class="chipbar">
     <input id="q" type="search" placeholder="Filter…" value="${esc(S.q)}" aria-label="Filter applications">
     ${[["all", "All"], ["due", "Needs action"], ["high", "High priority"]].map(([k, n]) => `<button class="chip" type="button" data-filter="${k}" aria-pressed="${S.filter === k}">${n}</button>`).join("")}
@@ -284,7 +295,7 @@ function vPipe() {
 }
 function card(a) {
   const x = nextFor(a), d = since(a.applied);
-  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}" aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill late" style="background:var(--acc-soft);color:var(--acc-ink)">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}</div></div>`;
+  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}" aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill hi">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}</div></div>`;
 }
 // pointer-based drag and drop: works with mouse, pen and touch (long press)
 function dnd() {
@@ -346,7 +357,7 @@ function vPeople() {
   <div class="chipbar"><input id="pq" type="search" placeholder="Filter people…" value="${esc(S.pq || "")}" aria-label="Filter people"></div>
   ${L.length ? `<div class="people">${L.map(c => { const w = warmth(c), x = personDue(c); return `<button class="person" type="button" data-person="${esc(c.id)}">
     <span class="row">${av(c.name, "round lg")}<span><span class="t">${esc(c.name)}</span><br><span class="s">${esc([c.title, c.company].filter(Boolean).join(" · "))}</span></span></span>
-    <span class="warm" title="Relationship warmth" style="--c:${w > .6 ? "var(--ok)" : w > .3 ? "var(--warn)" : "var(--acc)"}"><i style="width:${Math.round(w * 100)}%"></i></span>
+    <span class="warm" title="Relationship warmth" style="--c:${w > .6 ? "var(--good)" : w > .3 ? "var(--m3)" : "var(--warn)"}"><i style="width:${Math.round(w * 100)}%"></i></span>
     <span class="foot"><span>${esc(c.kind || "")}${appsBy[c.id] ? " · " + plural(appsBy[c.id], "application") : ""}</span><span>${x ? pill(x) : c.last ? "Talked " + esc(rel(c.last)) : ""}</span></span></button>`; }).join("")}</div>`
     : `<div class="panel empty"><b>No people yet.</b>Add the recruiter from your last interview, or a friend who works somewhere you like.</div>`}`;
   const i = $("#pq"); i.oninput = () => { S.pq = i.value; const p = i.selectionStart; vPeople(); const n = $("#pq"); n.focus(); n.setSelectionRange(p, p); };
@@ -366,16 +377,16 @@ function vInsights() {
   const src = {}; A.forEach(a => { const s = a.source || "Not set"; src[s] = src[s] || [0, 0]; src[s][0]++; if (MOVED.includes(a.stage) || a.everScreen) src[s][1]++; });
   const srcs = Object.entries(src).sort((a, b) => b[1][0] - a[1][0]).slice(0, 6);
   const best = fam.find(f => f[1] >= 2);
-  const bar = (l, v, max, c, right) => `<div class="bar"><span>${esc(l)}</span><span class="tr"><i data-w="${max ? Math.max(3, v / max * 100) : 0}" style="--c:${c || "var(--ink)"}"></i></span><b>${right ?? v}</b></div>`;
+  const bar = (l, v, max, c, right) => `<div class="bar"><span>${esc(l)}</span><span class="tr"><i data-w="${max ? Math.max(3, v / max * 100) : 0}" style="--c:${c || "var(--m1)"}"></i></span><b>${right ?? v}</b></div>`;
   $("#view").innerHTML = `
   <div class="head"><div><h1>${n ? `${Math.round(past / n * 100)}% of your applications get past the first step.` : "Insights show up after your first applications."}</h1>
     <p>${n ? [`${plural(rej.length, "rejection")} so far, ${silent.length} still silent after ${NUDGE} days.`, med != null ? `A no usually arrives ${med} days after you apply.` : "", best ? `${best[0]} roles answer you best.` : ""].filter(Boolean).join(" ") : ""}</p></div></div>
   <div class="stats"><div class="stat"><b>${n}</b><span>sent</span></div><div class="stat"><b>${past}</b><span>past first step</span></div><div class="stat"><b>${iv}</b><span>interviews</span></div><div class="stat"><b>${of}</b><span>offers</span></div></div>
   <div class="grid g2">
-    <section class="panel"><div class="sec"><h2>Funnel</h2></div><div class="funnel">${[["Applied", n, "#2f5fe0"], ["Past first step", past, "#c98a00"], ["Interview", iv, "#c8371e"], ["Offer", of, "#1d8a52"]].map(([l, v, c], i) => `<div class="fstep" style="--c:${c};margin-inline:${i * 4}%"><span>${l}</span><span>${v} <small>${n && i ? Math.round(v / n * 100) + "%" : ""}</small></span></div>`).join("")}</div></section>
-    <section class="panel"><div class="sec"><h2>Applications per week</h2></div><div class="bars">${weeks.map(([k, v]) => bar("Week of " + fmt(k), v, Math.max(...weeks.map(w => w[1])))).join("") || '<p class="empty">No data yet.</p>'}</div></section>
-    <section class="panel"><div class="sec"><h2>What gets replies</h2><small>by role family</small></div><div class="bars">${fam.map(([l, s, p]) => bar(l, p, s, "var(--acc)", Math.round(p / s * 100) + "%")).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of applications in each family that moved past the first step.</p></section>
-    <section class="panel"><div class="sec"><h2>Where you apply</h2><small>sent · moved on</small></div><div class="bars">${srcs.map(([l, [s, p]]) => bar(l, s, n, "var(--ink)", s)).join("")}</div></section>
+    <section class="panel"><div class="sec"><h2>Funnel</h2><small>all applications, all time</small></div><div class="funnel">${[["Applied", n, "var(--m1)"], ["Past first step", past, "var(--m3)"], ["Interview", iv, "var(--m2)"], ["Offer", of, "var(--good)"]].map(([l, v, c], i) => `<div class="fstep" style="--c:${c};margin-inline:${i * 4}%"><span>${l}</span><span>${v} <small>${n && i ? Math.round(v / n * 100) + "%" : ""}</small></span></div>`).join("")}</div></section>
+    <section class="panel"><div class="sec"><h2>Applications per week</h2><small>last 10 weeks</small></div><div class="bars">${weeks.map(([k, v]) => bar("Week of " + fmt(k), v, Math.max(...weeks.map(w => w[1])))).join("") || '<p class="empty">No data yet.</p>'}</div></section>
+    <section class="panel"><div class="sec"><h2>What gets replies</h2><small>by role family</small></div><div class="bars">${fam.map(([l, s, p]) => bar(l, p, s, "var(--accent)", Math.round(p / s * 100) + "%")).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of applications in each family that moved past the first step.</p></section>
+    <section class="panel"><div class="sec"><h2>Where you apply</h2><small>sent · moved on</small></div><div class="bars">${srcs.map(([l, [s, p]]) => bar(l, s, n, "var(--m2)", s)).join("")}</div></section>
   </div>`;
   requestAnimationFrame(() => document.querySelectorAll(".bar i[data-w]").forEach(i => i.style.width = i.dataset.w + "%"));
 }
@@ -517,6 +528,7 @@ async function parsePaste(btn) {
 
 function dataModal() {
   modal(`<div class="bd"><h2>Data and sync</h2>
+    <div class="stack" style="gap:10px"><b>Appearance</b>${themeSeg()}</div>
     ${S.mode === "claude" ? `<div class="stack" style="gap:10px"><b>Connectors</b>
       <button class="btn" type="button" data-act="notion">Import from my Notion tracker</button>
       <button class="btn" type="button" data-act="sync">${I.mail}Sync from Gmail</button></div>` : ""}
@@ -642,6 +654,7 @@ function palette() {
     ["New application", "add", I.plus, "N"], ["New person", "newperson", I.people, "P"],
     ...VIEWS.map(([k, n]) => ["Go to " + n, "go:" + k, I.go, String(VIEWS.findIndex(v => v[0] === k) + 1)]),
     ["Data and sync", "data", I.data, ""], ...(S.mcp ? [["Sync from Gmail", "sync", I.mail, ""]] : []), ["Keyboard shortcuts", "keys", I.key, "?"],
+    ["Theme: system", "theme:system", I.data, ""], ["Theme: light", "theme:light", I.data, ""], ["Theme: dark", "theme:dark", I.data, ""],
   ];
   const draw = () => {
     const q = $("#palQ").value.trim().toLowerCase();
@@ -669,6 +682,7 @@ function goalModal() {
 /* ---------------- actions ---------------- */
 async function act(a, el) {
   if (a.startsWith("go:")) { location.hash = a.slice(3); return; }
+  if (a.startsWith("theme:")) { setTheme(a.slice(6)); return; }
   switch (a) {
     case "add": return addModal();
     case "blankapp": closeModal(); return openApp(null);
@@ -718,6 +732,7 @@ function bind() {
     const tab = t.closest("[data-tab]"); if (tab) { S.drawer.tab = tab.dataset.tab; drawRefresh(true); $(".drawer [data-focus]")?.focus() || tab.focus(); return; }
     const ss = t.closest("[data-stage-set]"); if (ss) { const k = ss.dataset.stageSet; if (S.apps[S.drawer.id].stage !== k) moveStage(S.drawer.id, k); return; }
     const ai = t.closest("[data-ai]"); if (ai) { runAI(ai.dataset.ai); return; }
+    const th = t.closest("[data-theme-set]"); if (th) { setTheme(th.dataset.themeSet); return; }
     const lay = t.closest("[data-layout]"); if (lay) { S.layout = lay.dataset.layout; render(); return; }
     const fil = t.closest("[data-filter]"); if (fil) { S.filter = fil.dataset.filter; render(); return; }
     const so = t.closest("[data-sort]"); if (so) { S.sort = so.dataset.sort; render(); return; }
@@ -746,7 +761,7 @@ function bind() {
 
 /* ---------------- boot ---------------- */
 async function boot() {
-  shell(); bind();
+  setTheme(getTheme()); shell(); bind();
   const inClaude = !!(window.claude && window.claude.use);
   if (!inClaude) {
     S.mode = "web"; const j = webLoad();

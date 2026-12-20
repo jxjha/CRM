@@ -23,6 +23,10 @@ A personal CRM for a job search and the people around it. Built to replace a spr
 
 All sample companies and people in `demo.js` are fictional.
 
+## Design
+
+The look follows the GTM Copilot brand and UI guidelines: the system font stack, one indigo accent, squircle surfaces with hairline borders instead of shadows, KPI tiles, segmented controls and amber (never red) for anything overdue. All colours are CSS tokens in `styles.css`. Light, dark and system themes are built in, with a toggle in the sidebar and in Data and sync.
+
 ## Run locally
 
 No build step. Serve the folder with any static server:
