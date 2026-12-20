@@ -68,5 +68,29 @@ export function demoData() {
   const extra = [2, 5, 7, 9, 10, 15, 17, 23, 26, 29, 33, 38, 41, 45, 52, 58, 63, 70];
   extra.forEach((n, i) => { const k = "demo_a" + (i % 12); apps[k].log.push({ d: ago(n), t: "Researched company" }); });
   for (const a of Object.values(apps)) a.log.sort((p, q) => p.d.localeCompare(q.d));
-  return { apps, contacts, meta: { goal: 10, demo: true } };
+  // job posts (short, made up) for the fit score
+  const JD = {
+    demo_a0: "Founder's Associate at Lumen Health. Work directly with the founders on strategy, fundraising and operations. You will own projects across product, partnerships and go-to-market, build dashboards and KPIs, prepare investor relations material and run market research. Startup experience, strong communication and stakeholder management, SQL or data analysis, and fluent English required. German is a plus. Healthtech interest welcome.",
+    demo_a1: "Product Manager, Fleet at Northwind Robotics. Own the roadmap for our fleet software. Run user research with operators, write specs, work with engineering in agile scrum teams using Jira, define OKRs and KPIs, and partner with sales on B2B customers. Experience in product management, SaaS, data analysis and SQL. Robotics, logistics or manufacturing background is a plus. German and English.",
+    demo_a2: "GTM Associate at Tidewater Energy. Support our go-to-market team with market research, lead generation, HubSpot CRM hygiene, sales enablement content and partnerships. You know B2B, have strong communication, presentation and Excel skills, and enjoy fast startup work. German C1 required.",
+    demo_a7: "Product Marketing Manager at Quillstack. Own positioning, messaging, launches and pricing pages for our B2B SaaS. Run competitive and market research, write copywriting for web and sales, work with product management and sales, and measure performance marketing results in Google Ads and analytics with GA4.",
+    demo_a9: "AI Native Marketer at Saffron AI. Build growth experiments with AI and LLM tools, automation, content and social media. Performance marketing across Google Ads and Meta Ads, SEO, A/B testing and analytics. Startup pace, strong copywriting, English.",
+    demo_a10: "Partner Growth Manager EMEA at Brightloop. Recruit and grow partnerships across EMEA, negotiation of commercial terms, partner enablement, account management and KPIs reporting in Salesforce. B2B SaaS and business development experience, German and English.",
+  };
+  for (const [k, v] of Object.entries(JD)) apps[k].jd = v;
+  const EX = { demo_a0: 5, demo_a1: 4, demo_a2: 3, demo_a7: 4, demo_a9: 5, demo_a10: 3, demo_a13: 4, demo_a5: 2, demo_a11: 4 };
+  for (const [k, v] of Object.entries(EX)) apps[k].excite = String(v);
+  apps.demo_a0.tags = "dream, berlin"; apps.demo_a9.tags = "ai, berlin"; apps.demo_a1.tags = "product";
+  const T = (t, d, done) => ({ id: "t" + Math.random().toString(36).slice(2, 8), t, due: d == null ? "" : ago(d), done: !!done });
+  apps.demo_a0.tasks = [T("Prepare case study slides", -1), T("Read the latest Lumen funding news", 0), T("Send availability to Mara", 3, true)];
+  apps.demo_a1.tasks = [T("Rehearse the fleet roadmap story", -3)];
+  apps.demo_a13.tasks = [T("Ask for the written offer and benefits", 1)];
+  apps.demo_a2.tasks = [T("Record the async video screen", -2)];
+  // tags and birthdays on people
+  const TG = { demo_c0: "recruiter, berlin", demo_c1: "hiring manager", demo_c2: "hiring manager, hamburg", demo_c3: "founders", demo_c5: "berlin, ai", demo_c6: "alumni", demo_c7: "mentor, founders", demo_c8: "alumni", demo_c9: "founders, munich" };
+  for (const [k, v] of Object.entries(TG)) contacts[k].tags = v;
+  const bd = n => { const d = new Date(); d.setDate(d.getDate() + n); return `1991-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  contacts.demo_c7.birthday = bd(3); contacts.demo_c9.birthday = bd(40);
+  const profile = "Founder's Associate and product generalist with an engineering master's degree. Product management, roadmap, user research, go-to-market and GTM work for B2B SaaS startups. Performance marketing with Google Ads, Meta Ads, SEO, analytics and A/B testing. Business development, partnerships, negotiation and stakeholder management. Market research, data analysis, SQL, Excel, dashboards and KPIs. Tools: Notion, HubSpot, Figma, Jira. Strong communication and presentation. English fluent, German B2.";
+  return { apps, contacts, meta: { goal: 10, demo: true, profile } };
 }

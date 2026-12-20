@@ -8,7 +8,13 @@ A personal CRM for a job search and the people around it. Built to replace a spr
 - **Pipeline**: a board from Wishlist to Offer. Drag cards between stages (long-press on a phone), filter, or switch to a sortable table. Every move is logged and can be undone.
 - **People**: recruiters, hiring managers and your network. Pick how often to keep in touch and they come back to Today when it's time. A warmth bar shows who's going cold.
 - **Insights**: your funnel, applications per week, which kinds of role reply most, and how long rejections take.
-- **Claude**: in any application or person, Claude writes a follow-up, a thank-you note, a referral ask, interview prep or a company brief. Paste a job post or an email and Claude fills in a new record for you.
+- **Claude**: in any application or person, Claude writes a follow-up, a thank-you note, a referral ask, interview prep, a company brief, a fit read or a cover letter. Paste a job post or an email and Claude fills in a new record for you.
+- **Fit score**: save your profile once (your CV or skills), paste a job post into an application, and see a keyword fit score on the card plus the keywords you match and the ones you're missing. Computed in the browser, nothing is sent anywhere. Inspired by Teal and Simplify.
+- **Tasks**: to-dos with due dates on any application or person ("send portfolio", "prepare case study"). Due tasks show up on Today and tick off with one click. Inspired by Huntr.
+- **Email templates**: follow-up, thank-you, referral and coffee-chat templates that fill in the name, company, role and date from the record. Editable, and they work without AI. Inspired by Folk.
+- **Tags and birthdays**: tag people (berlin, founders, alumni) and filter by tag. Add a birthday and it comes up a week ahead in Keep in touch. Inspired by Dex.
+- **Calendar export**: download interviews, follow-ups and tasks as an .ics file, or add one interview straight to your calendar.
+- **Excitement and streaks**: rate how much you want each job (1 to 5) and sort by it, and see your daily activity streak.
 - **Command bar**: <kbd>⌘K</kbd> or <kbd>/</kbd> to find anything or run any action. <kbd>N</kbd> new application, <kbd>P</kbd> new person, <kbd>1</kbd>–<kbd>4</kbd> to switch views, <kbd>?</kbd> for all shortcuts.
 - **Your data**: import a CSV (Notion, Huntr, Teal or any spreadsheet with a Company column), restore a backup, export JSON or CSV.
 
