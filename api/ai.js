@@ -2,6 +2,9 @@
 // Auth: AI_GATEWAY_API_KEY if set, otherwise the project's Vercel OIDC token.
 // Small limits on purpose: this endpoint is public.
 const MODEL = process.env.AI_MODEL || "anthropic/claude-haiku-5.5";
+// If a model isn't available on this team's plan (403 on the free tier), try the next one.
+const FALLBACKS = [MODEL, "anthropic/claude-haiku-4.5", "google/gemini-2.5-flash-lite", "openai/gpt-4.1-nano", "mistral/mistral-5-nano"]
+  .filter((m, i, a) => a.indexOf(m) === i);
 const hits = new Map(); // per-instance rate limit: 20 calls per IP per 10 minutes
 
 export async function GET(request) {
@@ -23,16 +26,19 @@ export async function POST(request) {
   const prompt = String(body?.prompt || "").slice(0, 16000);
   if (!prompt) return Response.json({ error: "Empty prompt" }, { status: 400 });
 
-  const r = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ model: MODEL, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
-  });
-  if (!r.ok) {
+  for (const model of FALLBACKS) {
+    const r = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model, max_tokens: 900, messages: [{ role: "user", content: prompt }] }),
+    });
+    if (r.ok) {
+          const j = await r.json();
+      return Response.json({ text: j.choices?.[0]?.message?.content || "", model });
+    }
     const t = await r.text().catch(() => "");
-    console.error("gateway", r.status, t.slice(0, 300));
-    return Response.json({ error: "Claude could not answer right now" }, { status: 502 });
+    console.error("gateway", model, r.status, t.slice(0, 300));
+    if (r.status !== 403 && r.status !== 404) break; // only plan/availability errors move on
   }
-  const j = await r.json();
-  return Response.json({ text: j.choices?.[0]?.message?.content || "" });
+  return Response.json({ error: "Claude could not answer right now" }, { status: 502 });
 }

@@ -35,7 +35,7 @@ npx serve .
 
 ## Deploy
 
-Import the repo in Vercel; there is nothing to configure. Claude features use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and authenticate with the project's OIDC token. To use a key instead, set `AI_GATEWAY_API_KEY`. `AI_MODEL` overrides the model (default `anthropic/claude-haiku-5.5`). The endpoint caps each visitor at 20 calls per 10 minutes and 900 output tokens per call.
+Import the repo in Vercel; there is nothing to configure. Claude features use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and authenticate with the project's OIDC token. To use a key instead, set `AI_GATEWAY_API_KEY`. `AI_MODEL` overrides the model (default `anthropic/claude-haiku-5.5`). On the AI Gateway free tier, where that model needs credits, it falls back to the next available model (Haiku 4.5, Gemini 2.5 Flash Lite, GPT-4.1 nano, Mistral 5 Nano). The endpoint caps each visitor at 20 calls per 10 minutes and 900 output tokens per call.
 
 ## Files
 
