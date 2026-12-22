@@ -79,11 +79,41 @@ function toast(text, undo) {
 }
 
 /* ---------------- storage ---------------- */
+const plainObj = v => !!v && typeof v === "object" && !Array.isArray(v);
+function corruptKey() { try { return Object.keys(localStorage).find(k => k.startsWith(LS + ".corrupt.")) || ""; } catch { return ""; } }
 function webLoad() {
-  try { const j = JSON.parse(localStorage.getItem(LS) || "null"); if (j && j.apps) return j; } catch {}
-  return null;
+  let raw = null;
+  try { raw = localStorage.getItem(LS); } catch { return null; }
+  if (!raw) return null;
+  try {
+    const j = JSON.parse(raw);
+    if (plainObj(j) && plainObj(j.apps) && plainObj(j.contacts || {}) && plainObj(j.meta || {}))
+      return { apps: j.apps, contacts: j.contacts || {}, meta: j.meta || {} };
+    throw new Error("unexpected shape");
+  } catch {
+    // Keep the unreadable payload. Copy it aside before anything can
+    // overwrite it, and tell the user instead of starting over in silence.
+    try {
+      const key = LS + ".corrupt." + new Date().toISOString().replace(/[:.]/g, "-");
+      if (!corruptKey()) localStorage.setItem(key, raw);
+    } catch {}
+    S.storageWarning = "Your saved CRM data could not be read, so nothing was loaded. A copy of the unreadable data is kept in this browser. Open Data and sync to download it before you start again.";
+    return { apps: {}, contacts: {}, meta: {}, corrupt: true };
+  }
 }
-function webSave() { try { localStorage.setItem(LS, JSON.stringify({ apps: S.apps, contacts: S.contacts, meta: S.meta })); } catch {} }
+let saveWarnedAt = 0;
+function webSave() {
+  try {
+    localStorage.setItem(LS, JSON.stringify({ apps: S.apps, contacts: S.contacts, meta: S.meta }));
+    if (S.saveError) { S.saveError = ""; if (S.ready) render(); }
+    return true;
+  } catch (e) {
+    S.saveError = "Changes could not be saved in this browser (" + (e && e.name === "QuotaExceededError" ? "storage is full" : "storage is unavailable") + "). Download a backup from Data and sync now, or this session will be lost when you close the tab.";
+    if (Date.now() - saveWarnedAt > 15000) { saveWarnedAt = Date.now(); toast("Could not save in this browser. Download a backup."); }
+    if (S.ready) render();
+    return false;
+  }
+}
 const bucket = col => (col === "apps" ? S.apps : S.contacts);
 async function save(col, id, obj, quiet) {
   obj.updated = new Date().toISOString();
@@ -108,7 +138,7 @@ async function remove(col, id) {
 }
 async function saveMeta(patch) {
   S.meta = { ...S.meta, ...patch }; render();
-  if (S.db) { try { await S.db.doc("meta/prefs").set(S.meta); } catch {} } else webSave();
+  if (S.db) { try { await S.db.doc("meta/prefs").set(S.meta); } catch (e) { toast("Could not save settings: " + (e.message || e.code || e)); } } else webSave();
 }
 
 /* ---------------- Claude ---------------- */
@@ -117,7 +147,8 @@ async function aiText(prompt, onText) {
   if (S.sample) { const r = await S.sample(prompt, { modelTier: "default", onText: onText ? ({ text }) => onText(text) : undefined }); return r.text; }
   const r = await fetch("/api/ai", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt }) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || "Claude is not available right now");
+  if (!r.ok) { const wait = r.headers.get("retry-after"); throw new Error((j.error || "Claude is not available right now") + (wait ? ` (retry in about ${wait}s)` : "")); }
+  if (!j.text || !String(j.text).trim()) throw new Error("Claude sent an empty reply. Try again.");
   return j.text;
 }
 async function aiJSON(prompt) {
@@ -273,7 +304,13 @@ function render() {
   document.querySelectorAll('.nav [data-v="today"] .n').forEach(n => { n.hidden = !due; n.textContent = due; });
   $("#syncBtn").hidden = !(S.mcp && S.sample);
   $("#modeNote").textContent = S.mode === "claude" ? "Synced to your Claude account." : "Saved in this browser. Nothing leaves your device unless you use Claude.";
-  $("#banner").innerHTML = S.mode === "web" && S.meta.demo ? `<div class="banner"><span><b>You're looking at sample data.</b> Every company and person here is made up. Click around, drag cards, press ⌘K.</span><button class="btn pri" type="button" data-act="fresh">Start my own CRM</button><button class="btn" type="button" data-act="data">Import data</button></div>` : "";
+  const backupDue = S.mode === "web" && !S.meta.demo && apps().length + people().length > 0 &&
+    (!S.meta.lastBackup || since(S.meta.lastBackup) >= 30);
+  $("#banner").innerHTML =
+    (S.saveError ? `<div class="banner warn" role="alert"><span><b>Not saved.</b> ${esc(S.saveError)}</span><button class="btn pri" type="button" data-act="data">Data and sync</button></div>` : "") +
+    (S.storageWarning ? `<div class="banner warn" role="alert"><span><b>Saved data problem.</b> ${esc(S.storageWarning)}</span><button class="btn pri" type="button" data-act="data">Data and sync</button></div>` : "") +
+    (S.mode === "web" && S.meta.demo ? `<div class="banner"><span><b>Sample data.</b> Every company and person here is made up. Click around, drag cards, press ⌘K. Nothing here is your real pipeline.</span><button class="btn pri" type="button" data-act="fresh">Start my own CRM</button><button class="btn" type="button" data-act="data">Import data</button></div>`
+      : backupDue ? `<div class="banner"><span><b>${S.meta.lastBackup ? "Last backup was " + esc(rel(S.meta.lastBackup)) + "." : "No backup yet."}</b> Your CRM lives only in this browser. A backup file is the way back if this browser is cleared.</span><button class="btn pri" type="button" data-act="export">Download a backup</button></div>` : "");
   ({ today: vToday, pipeline: vPipe, people: vPeople, insights: vInsights })[v]();
   if (S.drawer) drawRefresh();
 }
@@ -365,8 +402,8 @@ function vPipe() {
     ${S.layout === "board" ? `<button class="chip" type="button" data-act="closed" aria-pressed="${!!S.showClosed}">Show closed</button>` : ""}
   </div>
   ${S.layout === "board" ? `<div class="board" id="board">${cols.map(s => { const L = A.filter(a => a.stage === s.k).sort(sortBy || ((p, q) => 0)); return `<div class="col" data-stage="${s.k}" style="--c:${s.c}"><h3>${s.n}<span>${L.length}</span></h3>${L.slice(0, 60).map(card).join("")}${L.length > 60 ? `<p class="more">${L.length - 60} more, use the filter</p>` : ""}${!L.length ? `<p class="more">Drop here</p>` : ""}</div>`; }).join("")}</div>`
-    : `<div class="panel scroll"><table><thead><tr>${[["company", "Company"], ["stage", "Stage"], ["applied", "Applied"], ["fit", "Fit"], ["excite", "Excitement"]].map(([k, n]) => `<th${k === "excite" ? ' class="hm"' : ""}><button type="button" data-sort="${k}">${n}${S.sort === k ? " ↓" : ""}</button></th>`).join("")}<th class="hm">Next</th><th class="hm">Source</th></tr></thead><tbody>
-      ${A.sort(sortBy).map(a => `<tr class="click" data-app="${esc(a.id)}"><td><div style="display:flex;gap:10px;align-items:center">${av(a.company)}<div><b>${esc(a.company)}</b><div class="note">${esc(a.role)}</div></div></div></td><td><span class="pill dot" style="--c:${SC[a.stage]}">${esc(SN[a.stage])}</span></td><td>${esc(fmt(a.applied))}</td><td class="num">${fitOf(a) ? fitOf(a).score + "%" : '<span class="note">n/a</span>'}</td><td class="hm">${a.excite ? dots(+a.excite) : '<span class="note">n/a</span>'}</td><td class="hm">${pill(nextFor(a))}</td><td class="hm">${esc(a.source)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Nothing matches.</td></tr>`}</tbody></table></div>`}`;
+    : `<div class="panel scroll"><table><thead><tr>${[["company", "Company"], ["stage", "Stage"], ["applied", "Applied"], ["fit", "Fit"], ["excite", "Excitement"]].map(([k, n]) => `<th scope="col"${k === "excite" ? ' class="hm"' : ""} aria-sort="${S.sort === k ? "descending" : "none"}"><button type="button" data-sort="${k}" aria-label="Sort by ${n}">${n}${S.sort === k ? " ↓" : ""}</button></th>`).join("")}<th scope="col" class="hm">Next</th><th scope="col" class="hm">Source</th></tr></thead><tbody>
+      ${A.sort(sortBy).map(a => `<tr class="click" tabindex="0" data-app="${esc(a.id)}" aria-label="Open ${esc(a.company)}${a.role ? ", " + esc(a.role) : ""}"><td><div style="display:flex;gap:10px;align-items:center">${av(a.company)}<div><b>${esc(a.company)}</b><div class="note">${esc(a.role)}</div></div></div></td><td><span class="pill dot" style="--c:${SC[a.stage]}">${esc(SN[a.stage])}</span></td><td>${esc(fmt(a.applied))}</td><td class="num">${fitOf(a) ? fitOf(a).score + "%" : '<span class="note">n/a</span>'}</td><td class="hm">${a.excite ? dots(+a.excite) : '<span class="note">n/a</span>'}</td><td class="hm">${pill(nextFor(a))}</td><td class="hm">${esc(a.source)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Nothing matches.</td></tr>`}</tbody></table></div>`}`;
   const q = $("#q"); q.oninput = () => { S.q = q.value; const p = q.selectionStart; vPipe(); const n = $("#q"); n.focus(); n.setSelectionRange(p, p); };
   if (S.layout === "board") dnd();
 }
@@ -422,6 +459,8 @@ function moveStage(id, to) {
     document.querySelectorAll(".board .card").forEach(c => { c.style.viewTransitionName = vtName(c.dataset.app); });
     el.style.viewTransitionName = "moving-card"; S.movingId = id;
     o.stage = to; if (MOVED.includes(to)) o.everScreen = true;
+    if (["interview", "offer"].includes(to)) o.everInterview = true;
+    if (to === "offer") o.everOffer = true;
     if (to !== "wishlist" && !o.applied) o.applied = today();
     o.log.push({ d: today(), t: `Moved to ${SN[to]}`, k: "stage" }); o.lastTouch = today();
     const vtr = document.startViewTransition(() => { save("apps", id, o, true); render(); });
@@ -430,6 +469,8 @@ function moveStage(id, to) {
     return;
   }
   o.stage = to; if (MOVED.includes(to)) o.everScreen = true;
+  if (["interview", "offer"].includes(to)) o.everInterview = true;
+  if (to === "offer") o.everOffer = true;
   if (to !== "wishlist" && !o.applied) o.applied = today();
   o.log.push({ d: today(), t: `Moved to ${SN[to]}`, k: "stage" }); o.lastTouch = today();
   save("apps", id, o);
@@ -458,32 +499,57 @@ function vPeople() {
 
 /* ---------------- Insights ---------------- */
 function vInsights() {
+  // Definitions (also shown in the UI, keep the two in sync):
+  // sent = applied date set and stage is not Wishlist.
+  // past first step = reached Screening, Interview or Offer at any point
+  //   (everScreen flag, set when a card moves; older records fall back to
+  //   their current stage).
+  // interview / offer = reached that stage at any point (everInterview /
+  //   everOffer flags; older records fall back to current stage and log).
+  // silent = still in Applied 11+ days after applying, with no stage change.
+  // rejection time = applied date to the rejection date found in the
+  //   timeline or notes; records without that date are left out.
   const A = apps().filter(a => a.stage !== "wishlist" && a.applied), n = A.length;
-  const past = A.filter(a => MOVED.includes(a.stage) || a.everScreen).length, iv = A.filter(a => ["interview", "offer"].includes(a.stage)).length, of = A.filter(a => a.stage === "offer").length;
+  const pastOf = a => MOVED.includes(a.stage) || a.everScreen;
+  const ivOf = a => ["interview", "offer"].includes(a.stage) || a.everInterview ||
+    (a.log || []).some(l => /interview/i.test(l.t) && !/no interview/i.test(l.t));
+  const ofOf = a => a.stage === "offer" || a.everOffer;
+  const past = A.filter(pastOf).length, iv = A.filter(ivOf).length, of = A.filter(ofOf).length;
   const rej = A.filter(a => a.stage === "rejected"), silent = A.filter(a => a.stage === "applied" && since(a.applied) >= NUDGE);
   const times = rej.map(a => { const l = (a.log || []).filter(l => /reject/i.test(l.t)).pop(); const m = (a.notes || "").match(/(\d{4}-\d{2}-\d{2}): Rejection/); const d = l ? l.d : m && m[1]; return d ? since(a.applied, pd(d)) : null; }).filter(x => x != null && x >= 0).sort((a, b) => a - b);
-  const med = times.length ? times[Math.floor(times.length / 2)] : null;
+  const med = times.length ? (times.length % 2 ? times[(times.length - 1) / 2] : Math.round((times[times.length / 2 - 1] + times[times.length / 2]) / 2)) : null;
+  // Last 10 calendar weeks, including weeks with no applications.
   const wk = {}; A.forEach(a => { const k = weekStart(pd(a.applied)); wk[k] = (wk[k] || 0) + 1; });
-  const weeks = Object.entries(wk).sort().slice(-10);
-  const fam = [["Founder's Associate", /founder|entrepreneur in residence|chief of staff/i], ["Product", /product (manager|owner|designer)|\bpm\b|product$/i], ["Marketing and GTM", /marketing|gtm|growth|brand|social|content|events/i], ["Sales and BizDev", /business development|sales|bdr|sdr|partner|commercial|revenue/i], ["Project and Ops", /project|operations|coordinator|process|office/i], ["Consulting and Analyst", /consult|analyst|strategy|innovation|venture/i]]
-    .map(([l, r]) => { const L = A.filter(a => r.test(a.role || "")); return [l, L.length, L.filter(a => MOVED.includes(a.stage) || a.everScreen).length]; }).filter(r => r[1]).sort((a, b) => b[2] / b[1] - a[2] / a[1]);
-  const src = {}; A.forEach(a => { const s = a.source || "Not set"; src[s] = src[s] || [0, 0]; src[s][0]++; if (MOVED.includes(a.stage) || a.everScreen) src[s][1]++; });
+  const weeks = Array.from({ length: 10 }, (_, i) => { const k = plus(weekStart(), (i - 9) * 7); return [k, wk[k] || 0]; });
+  // Each role counts in one family only: the first pattern that matches.
+  const FAMS = [["Founder's Associate", /founder|entrepreneur in residence|chief of staff/i], ["Product", /product (manager|owner|designer)|\bpm\b|product$/i], ["Marketing and GTM", /marketing|gtm|growth|brand|social|content|events/i], ["Sales and BizDev", /business development|sales|bdr|sdr|partner|commercial|revenue/i], ["Project and Ops", /project|operations|coordinator|process|office/i], ["Consulting and Analyst", /consult|analyst|strategy|innovation|venture/i]];
+  const famCount = {};
+  for (const a of A) { const f = FAMS.find(([, r]) => r.test(a.role || "")); if (!f) continue; famCount[f[0]] = famCount[f[0]] || [0, 0]; famCount[f[0]][0]++; if (pastOf(a)) famCount[f[0]][1]++; }
+  const fam = Object.entries(famCount).map(([l, [sent, moved]]) => [l, sent, moved]).sort((a, b) => b[2] / b[1] - a[2] / a[1]);
+  const src = {}; A.forEach(a => { const k = a.source || "Not set"; src[k] = src[k] || [0, 0]; src[k][0]++; if (pastOf(a)) src[k][1]++; });
   const srcs = Object.entries(src).sort((a, b) => b[1][0] - a[1][0]).slice(0, 6);
-  const best = fam.find(f => f[1] >= 2);
+  const best = fam.find(f => f[1] >= 3);
   const bar = (l, v, max, c, right) => `<div class="bar"><span>${esc(l)}</span><span class="tr"><i data-w="${max ? Math.max(3, v / max * 100) : 0}" style="--c:${c || "var(--m1)"}"></i></span><b>${right ?? v}</b></div>`;
   $("#view").innerHTML = `
   <div class="head"><div><h1>${n ? `${Math.round(past / n * 100)}% of your applications get past the first step.` : "Insights show up after your first applications."}</h1>
-    <p>${n ? [`${plural(rej.length, "rejection")} so far, ${silent.length} still silent after ${NUDGE} days.`, med != null ? `A no usually arrives ${med} days after you apply.` : "", best ? `${best[0]} roles answer you best.` : ""].filter(Boolean).join(" ") : ""}</p></div></div>
-  <div class="stats"><div class="stat"><b>${n}</b><span>sent</span></div><div class="stat"><b>${past}</b><span>past first step</span></div><div class="stat"><b>${iv}</b><span>interviews</span></div><div class="stat"><b>${of}</b><span>offers</span></div></div>
+    <p>${n ? [`${plural(rej.length, "rejection")} so far, ${silent.length} still silent after ${NUDGE} days.`, med != null ? `A no usually arrives ${med} days after you apply (median of ${plural(times.length, "dated rejection")}).` : "", best ? `${best[0]} roles answer you best (${best[2]} of ${best[1]} moved on).` : "", n < 10 ? "Small numbers, so treat the percentages as rough." : ""].filter(Boolean).join(" ") : "Add applications with an applied date and this page fills in."}</p></div></div>
+  <div class="stats"><div class="stat"><b>${n}</b><span>sent</span></div><div class="stat"><b>${past}</b><span>past first step</span></div><div class="stat"><b>${iv}</b><span>reached interview</span></div><div class="stat"><b>${of}</b><span>reached offer</span></div></div>
   <div class="grid g2">
-    <section class="panel"><div class="sec"><h2>Funnel</h2><small>all applications, all time</small></div><div class="funnel">${[["Applied", n, "var(--m1)"], ["Past first step", past, "var(--m3)"], ["Interview", iv, "var(--m2)"], ["Offer", of, "var(--good)"]].map(([l, v, c], i) => `<div class="fstep" style="--c:${c};margin-inline:${i * 4}%"><span>${l}</span><span>${v} <small>${n && i ? Math.round(v / n * 100) + "%" : ""}</small></span></div>`).join("")}</div></section>
-    <section class="panel"><div class="sec"><h2>Applications per week</h2><small>last 10 weeks</small></div><div class="bars">${weeks.map(([k, v]) => bar("Week of " + fmt(k), v, Math.max(...weeks.map(w => w[1])))).join("") || '<p class="empty">No data yet.</p>'}</div></section>
-    <section class="panel"><div class="sec"><h2>What gets replies</h2><small>by role family</small></div><div class="bars">${fam.map(([l, s, p]) => bar(l, p, s, "var(--accent)", Math.round(p / s * 100) + "%")).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of applications in each family that moved past the first step.</p></section>
-    <section class="panel"><div class="sec"><h2>Where you apply</h2><small>sent · moved on</small></div><div class="bars">${srcs.map(([l, [s, p]]) => bar(l, s, n, "var(--m2)", s)).join("")}</div></section>
-  </div>`;
+    <section class="panel"><div class="sec"><h2>Funnel</h2><small>all applications, all time. Each step counts everyone who ever reached it.</small></div><div class="funnel">${[["Applied", n, "var(--m1)"], ["Past first step", past, "var(--m3)"], ["Interview", iv, "var(--m2)"], ["Offer", of, "var(--good)"]].map(([l, v, c], i) => `<div class="fstep" style="--c:${c};margin-inline:${i * 4}%"><span>${l}</span><span>${v} <small>${n && i ? Math.round(v / n * 100) + "% of sent" : ""}</small></span></div>`).join("")}</div></section>
+    <section class="panel"><div class="sec"><h2>Applications per week</h2><small>last 10 calendar weeks, by applied date. Empty weeks count.</small></div><div class="bars">${n ? weeks.map(([k, v]) => bar("Week of " + fmt(k), v, Math.max(1, ...weeks.map(w => w[1])))).join("") : '<p class="empty">No data yet.</p>'}</div></section>
+    <section class="panel"><div class="sec"><h2>What gets replies</h2><small>by role family</small></div><div class="bars">${fam.map(([l, sent, moved]) => bar(l, moved, sent, "var(--accent)", `${moved}/${sent} · ${Math.round(moved / sent * 100)}%`)).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of sent applications in each family that reached screening or beyond. Each role counts in one family only.</p></section>
+    <section class="panel"><div class="sec"><h2>Where you apply</h2><small>sent, and how many moved on</small></div><div class="bars">${srcs.map(([l, [sent, moved]]) => bar(l, sent, n, "var(--m2)", `${sent} sent · ${moved} moved`)).join("") || '<p class="empty">No data yet.</p>'}</div></section>
+  </div>
+  <section class="panel defs"><div class="sec"><h2>How these numbers are counted</h2></div>
+    <ul>
+      <li><b>Sent</b> means an applied date is set and the stage is not Wishlist.</li>
+      <li><b>Past first step</b> means the application reached Screening, Interview or Offer at some point, even if it was rejected later.</li>
+      <li><b>Reached interview / offer</b> counts the furthest stage ever reached, not only the current stage.</li>
+      <li><b>Silent</b> means still in Applied ${NUDGE} or more days after applying, with no stage change since.</li>
+      <li><b>Rejection time</b> uses the rejection date in the timeline or notes. Rejections without a date are left out of the median.</li>
+    </ul></section>`;
   requestAnimationFrame(() => document.querySelectorAll(".bar i[data-w]").forEach(i => i.style.width = i.dataset.w + "%"));
 }
-
 /* ---------------- drawer ---------------- */
 function openApp(id, pre) { S.drawer = { type: "app", id: id || null, tab: "details", pre: pre || null, ai: null }; drawOpen(); }
 function openPerson(id, pre) { S.drawer = { type: "person", id: id || null, tab: "details", pre: pre || null, ai: null }; drawOpen(); }
@@ -510,8 +576,8 @@ function drawRefresh(first) {
   <div class="dh">${av(title, isApp ? "lg" : "round lg")}<div><h2 id="dTitle">${esc(title)}</h2><div class="s">${esc(sub)}</div></div><button class="btn ghost x" type="button" data-act="closedrawer" aria-label="Close">${I.x}</button></div>
   ${isApp && D.id ? `<div style="padding:0 24px 14px;display:grid;gap:10px"><div class="stages" role="group" aria-label="Stage">${STAGES.map(s => `<button type="button" data-stage-set="${s.k}" style="--c:${s.c}" aria-pressed="${rec.stage === s.k}">${s.n}</button>`).join("")}</div>${rec.interview && rec.interview >= today() ? `<div><button class="btn sm" type="button" data-act="icsone">${I.cal}Add interview to calendar</button></div>` : ""}</div>` : ""}
   ${!isApp && D.id ? `<div style="padding:0 24px 14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm pri" type="button" data-act="contacted">Talked today</button>${rec.email ? `<a class="btn sm" href="mailto:${esc(rec.email)}">${I.mail}Email</a>` : ""}${okUrl(rec.linkedin) ? `<a class="btn sm" href="${esc(rec.linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""}</div>` : ""}
-  <div class="tabs" role="tablist">${tabs.map(([k, n]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${D.tab === k}">${n}</button>`).join("")}</div>
-  <div class="db" id="dBody">${D.tab === "details" ? (isApp ? appForm(rec) : personForm(rec)) : D.tab === "timeline" ? timeline(rec) : D.tab === "fit" ? fitTab(rec) : D.tab === "tasks" ? tasksTab(rec) : claudeTab(rec, isApp)}</div>
+  <div class="tabs" role="tablist" aria-label="Record sections">${tabs.map(([k, n]) => `<button type="button" role="tab" id="tab-${k}" data-tab="${k}" aria-selected="${D.tab === k}" aria-controls="dBody">${n}</button>`).join("")}</div>
+  <div class="db" id="dBody" role="tabpanel" aria-labelledby="tab-${D.tab}">${D.tab === "details" ? (isApp ? appForm(rec) : personForm(rec)) : D.tab === "timeline" ? timeline(rec) : D.tab === "fit" ? fitTab(rec) : D.tab === "tasks" ? tasksTab(rec) : claudeTab(rec, isApp)}</div>
   <div class="df">${D.id ? `<button class="btn ghost" type="button" data-act="delete">Delete</button>` : ""}<span class="sp"></span>${D.tab === "details" ? `<button class="btn" type="button" data-act="closedrawer">Cancel</button><button class="btn pri" type="submit" form="dForm">Save</button>` : `<button class="btn" type="button" data-act="closedrawer">Done</button>`}</div>`;
   const f = $("#dForm"); if (f) f.onsubmit = e => { e.preventDefault(); isApp ? saveApp(f) : savePerson(f); };
 }
@@ -612,6 +678,8 @@ async function saveApp(f) {
   if (!D.id) o.log.push({ d: today(), t: o.stage === "wishlist" ? "Saved to wishlist" : "Applied" });
   if (o.contact) { const hit = people().find(p => p.name.toLowerCase() === o.contact.toLowerCase()); if (hit) { o.contactId = hit.id; if (!o.contactEmail && hit.email) o.contactEmail = hit.email; } else { const cid = uid("c_"); o.contactId = cid; await save("contacts", cid, { name: o.contact, company: o.company, email: o.contactEmail || "", kind: "Recruiter", last: today(), every: 0, log: [{ d: today(), t: "Added via " + o.company }] }, true); } } else o.contactId = "";
   if (MOVED.includes(o.stage)) o.everScreen = true;
+  if (["interview", "offer"].includes(o.stage)) o.everInterview = true;
+  if (o.stage === "offer") o.everOffer = true;
   drawClose(); await save("apps", id, o); toast(D.id ? "Saved" : o.company + " added");
 }
 async function savePerson(f) {
@@ -633,7 +701,20 @@ async function toggleTask(col, id, tid) {
 }
 
 /* ---------------- modals ---------------- */
-function modal(html, cls = "") { S.lastFocus = document.activeElement; $("#modalRoot").innerHTML = `<div class="modal" data-act="closemodal"><div class="box ${cls}" role="dialog" aria-modal="true">${html}</div></div>`; setTimeout(() => $("#modalRoot [data-focus]")?.focus(), 30); }
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function trapTab(e, root) {
+  const els = [...root.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null || el === document.activeElement);
+  if (!els.length) { e.preventDefault(); return; }
+  const first = els[0], last = els[els.length - 1];
+  if (e.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+}
+function modal(html, cls = "") {
+  S.lastFocus = document.activeElement;
+  $("#modalRoot").innerHTML = `<div class="modal" data-act="closemodal"><div class="box ${cls}" role="dialog" aria-modal="true">${html}</div></div>`;
+  const h = $("#modalRoot h2"); if (h) { h.id = "modalTitle"; $("#modalRoot .box").setAttribute("aria-labelledby", "modalTitle"); }
+  setTimeout(() => ($("#modalRoot [data-focus]") || $("#modalRoot .box " + "button,input,textarea,select"))?.focus(), 30);
+}
 function closeModal() { $("#modalRoot").innerHTML = ""; S.lastFocus?.focus?.(); }
 
 function addModal() {
@@ -670,42 +751,78 @@ function dataModal() {
       <button class="btn" type="button" data-act="profile">${I.doc}Your profile (for fit scores)</button>
       <button class="btn" type="button" data-act="templates">${I.mail}Email templates</button></div>
     ${S.mode === "web" ? `<div class="stack" style="gap:10px"><b>This browser</b><button class="btn" type="button" data-act="fresh">Start empty</button><button class="btn" type="button" data-act="demo">Load the sample data</button></div>` : ""}
-    <p class="note" style="margin:0">${S.mode === "web" ? "Your CRM lives in this browser. Download a backup now and then." : "Your CRM is stored in your Claude account and only you can see it."}</p></div>
+    <div class="stack" style="gap:6px"><b>What a backup covers</b>
+      <p class="note" style="margin:0">A backup file holds every application and person, with notes, timelines, tasks and job descriptions, plus your profile, email templates, weekly goal and name. ${S.meta.lastBackup ? "Last backup: " + esc(rel(S.meta.lastBackup)) + "." : "No backup downloaded yet."}</p>
+      <p class="note" style="margin:0">It does not hold your theme choice, anything in Gmail or Notion, or AI drafts you have not saved. Restoring merges into what is here: records with the same id are overwritten, records only in this browser stay. CSV export is applications only, without timelines or tasks, so it is not a full backup.</p>
+      ${S.mode === "web" && corruptKey() ? `<button class="btn" type="button" data-act="corrupt">Download the unreadable saved data</button>` : ""}
+      <p class="note" style="margin:0">${S.mode === "web" ? "Your CRM lives in this browser only. Clearing site data deletes it, so keep a backup somewhere else." : "Your CRM is stored in your Claude account and only you can see it."}</p></div></div>
     <div class="ft"><button class="btn" type="button" data-act="closemodal">Close</button></div>`);
   $("#csvIn").onchange = e => readFile(e.target.files[0], importCSV);
-  $("#jsonIn").onchange = e => readFile(e.target.files[0], importJSON);
+  $("#jsonIn").onchange = e => readFile(e.target.files[0], importJSON, 5_000_000);
 }
-function readFile(f, fn) { if (!f) return; const r = new FileReader(); r.onload = () => fn(String(r.result)); r.readAsText(f); }
+function readFile(f, fn, maxBytes = 2_000_000) {
+  if (!f) return;
+  if (f.size > maxBytes) return toast(`That file is too large (limit ${Math.round(maxBytes / 1_000_000)} MB)`);
+  const r = new FileReader();
+  r.onload = () => fn(String(r.result));
+  r.onerror = () => toast("Could not read that file");
+  r.readAsText(f);
+}
 function download(name, text, type) {
   try { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.append(a); a.click(); a.remove(); }
   catch { navigator.clipboard?.writeText(text).then(() => toast("Copied to clipboard instead")); }
   if (S.mode === "claude") navigator.clipboard?.writeText(text).then(() => toast("Copied to your clipboard. Paste it into a file to keep it."), () => {});
 }
+function csvDelimiter(t) {
+  const first = String(t).split(/\r?\n/, 1)[0] || "";
+  const counts = { ",": 0, ";": 0, "\t": 0 }; let q = false;
+  for (const c of first) { if (c === '"') q = !q; else if (!q && c in counts) counts[c]++; }
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+}
 function csvParse(t) {
+  const delim = csvDelimiter(t);
   const rows = []; let r = [], f = "", q = false;
   for (let i = 0; i < t.length; i++) { const c = t[i];
     if (q) { if (c === '"' && t[i + 1] === '"') { f += '"'; i++; } else if (c === '"') q = false; else f += c; }
-    else if (c === '"') q = true; else if (c === ",") { r.push(f); f = ""; } else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; r.push(f); rows.push(r); r = []; f = ""; } else f += c; }
+    else if (c === '"' && f === "") q = true; else if (c === delim) { r.push(f); f = ""; } else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; r.push(f); rows.push(r); r = []; f = ""; } else f += c; }
   if (f || r.length) { r.push(f); rows.push(r); }
   return rows.filter(x => x.some(v => v.trim()));
 }
 function toDate(s) { s = String(s || "").trim(); if (!s) return ""; let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return m[0]; m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/); if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`; const d = new Date(s); return isNaN(d) ? "" : ymd(d); }
 const STATUS = s => { s = String(s || "").toLowerCase(); return /offer/.test(s) ? "offer" : /interview/.test(s) ? "interview" : /review|screen|assess|hold|phone/.test(s) ? "screening" : /reject|declin|no$/.test(s) ? "rejected" : /fill|clos|withdr|archiv/.test(s) ? "closed" : /wish|saved|bookmark|interest/.test(s) ? "wishlist" : "applied"; };
 async function importCSV(text) {
+  if (text.length > 2_000_000) return toast("That file is too large (limit 2 MB)");
   const rows = csvParse(text); if (rows.length < 2) return toast("That file has no rows");
+  if (rows.length > 2001) return toast("That file has too many rows (limit 2,000)");
   const h = rows[0].map(x => x.trim().toLowerCase().replace(/^\ufeff/, ""));
   const col = (...names) => h.findIndex(x => names.some(n => x === n || x.includes(n)));
-  const ix = { company: col("company", "organization", "employer"), role: col("role", "job title", "position", "title"), status: col("status", "stage"), applied: col("application date", "date applied", "applied"), followUp: col("follow"), interview: col("interview"), contact: col("contact person", "contact name", "contact"), email: col("contact email", "email"), url: col("job url", "url", "link"), source: col("source"), location: col("location"), salary: col("salary"), notes: col("notes", "description"), priority: col("priority") };
+  const ix = { company: col("company", "organization", "employer", "firma", "unternehmen"), role: col("role", "job title", "position", "title", "stelle", "jobtitel"), status: col("status", "stage"), applied: col("application date", "date applied", "applied", "bewerbungsdatum"), followUp: col("follow", "wiedervorlage"), interview: col("interview", "gespräch", "gespraech"), contact: col("contact person", "contact name", "contact", "ansprechpartner", "kontakt"), email: col("contact email", "email", "e-mail"), url: col("job url", "url", "link"), source: col("source", "quelle"), location: col("location", "ort", "standort"), salary: col("salary", "gehalt"), notes: col("notes", "description", "notizen"), priority: col("priority", "priorität", "prioritaet") };
   if (ix.company < 0) return toast("Couldn't find a Company column");
+  const cap = (v, n) => String(v || "").slice(0, n);
+  const keyOf = (company, role, applied) => [company, role, applied].map(v => String(v || "").trim().toLowerCase().replace(/\s+/g, " ")).join("|");
+  const seen = new Set(S.meta.demo ? [] : apps().map(a => keyOf(a.company, a.role, a.applied)));
   const A = {}; const g = (r, k) => ix[k] >= 0 ? (r[ix[k]] || "").trim() : "";
-  for (const r of rows.slice(1)) { const company = g(r, "company"); if (!company) continue; const stage = STATUS(g(r, "status")); const applied = toDate(g(r, "applied"));
-    A[uid("i_")] = { company, role: g(r, "role"), stage, applied, followUp: toDate(g(r, "followUp")), interview: toDate(g(r, "interview")), contact: g(r, "contact"), contactEmail: g(r, "email"), url: okUrl(g(r, "url")) ? g(r, "url") : "", source: g(r, "source"), location: g(r, "location"), salary: g(r, "salary"), notes: g(r, "notes"), priority: g(r, "priority"), everScreen: MOVED.includes(stage), log: [{ d: applied || today(), t: "Imported (" + (g(r, "status") || "no status") + ")" }] }; }
+  let skipped = 0;
+  for (const r of rows.slice(1)) {
+    const company = cap(g(r, "company"), 200); if (!company) { skipped++; continue; }
+    const stage = STATUS(g(r, "status")), applied = toDate(g(r, "applied")), role = cap(g(r, "role"), 200);
+    const key = keyOf(company, role, applied);
+    if (seen.has(key)) { skipped++; continue; }
+    seen.add(key);
+    A[uid("i_")] = { company, role, stage, applied, followUp: toDate(g(r, "followUp")), interview: toDate(g(r, "interview")), contact: cap(g(r, "contact"), 200), contactEmail: cap(g(r, "email"), 200), url: okUrl(g(r, "url")) ? cap(g(r, "url"), 500) : "", source: cap(g(r, "source"), 100), location: cap(g(r, "location"), 200), salary: cap(g(r, "salary"), 100), notes: cap(g(r, "notes"), 5000), priority: cap(g(r, "priority"), 50), everScreen: MOVED.includes(stage), everInterview: ["interview", "offer"].includes(stage), everOffer: stage === "offer", log: [{ d: applied || today(), t: "Imported (" + (g(r, "status") || "no status") + ")" }] };
+  }
+  if (!Object.keys(A).length) return toast(skipped ? `Nothing new to import. ${plural(skipped, "row")} skipped as duplicates or empty.` : "Nothing to import");
   if (S.meta.demo) await clearAll();
-  closeModal(); await saveMany("apps", A); toast(`Imported ${Object.keys(A).length} applications`);
+  closeModal(); await saveMany("apps", A);
+  toast(`Imported ${plural(Object.keys(A).length, "application")}${skipped ? `, skipped ${skipped} duplicate or empty` : ""}`);
 }
 async function importJSON(text) {
+  if (text.length > 5_000_000) return toast("That file is too large (limit 5 MB)");
   let j; try { j = JSON.parse(text); } catch { return toast("That isn't a backup file"); }
-  if (!j.apps) return toast("That isn't a backup file");
+  if (!plainObj(j) || !plainObj(j.apps) || (j.contacts != null && !plainObj(j.contacts)) || (j.meta != null && !plainObj(j.meta)))
+    return toast("That isn't a backup file");
+  if (Object.keys(j.apps).length + Object.keys(j.contacts || {}).length > 10000)
+    return toast("That backup has too many records (limit 10,000)");
   closeModal(); if (S.meta.demo) await clearAll();
   await saveMany("apps", j.apps); await saveMany("contacts", j.contacts || {}); if (j.meta) await saveMeta({ ...j.meta, demo: false });
   toast("Backup restored");
@@ -823,14 +940,41 @@ function templatesModal() {
   draw();
 }
 function icsEvents(onlyId) {
-  const E = [], esc2 = s => String(s || "").replace(/[\\;,]/g, m => "\\" + m).replace(/\n/g, "\\n");
-  const add = (uidv, d, title, desc) => { if (!d) return; const day = d.replace(/-/g, ""), nx = plus(d, 1).replace(/-/g, ""); E.push(`BEGIN:VEVENT\r\nUID:${uidv}@jx-crm\r\nDTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z\r\nDTSTART;VALUE=DATE:${day}\r\nDTEND;VALUE=DATE:${nx}\r\nSUMMARY:${esc2(title)}\r\nDESCRIPTION:${esc2(desc)}\r\nEND:VEVENT`); };
+  const E = [], esc2 = s => String(s || "").replace(/[\\;,]/g, m => "\\" + m).replace(/\r?\n/g, "\\n");
+  const fold = line => { const out = []; let rest = line; while (rest.length > 73) { out.push(rest.slice(0, 73)); rest = " " + rest.slice(73); } out.push(rest); return out.join("\r\n"); };
+  // alarm: "day-before" for interviews, "morning" (9am on the day) for the rest.
+  const add = (uidv, d, title, desc, alarm, url) => {
+    if (!d) return;
+    const day = d.replace(/-/g, ""), nx = plus(d, 1).replace(/-/g, "");
+    const trigger = alarm === "day-before" ? "-P1D" : "PT9H";
+    E.push([`BEGIN:VEVENT`, `UID:${uidv}@jx-crm`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+      `DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${nx}`, `SUMMARY:${esc2(title)}`,
+      desc ? `DESCRIPTION:${esc2(desc)}` : "", okUrl(url) ? `URL:${url}` : "",
+      `BEGIN:VALARM`, `ACTION:DISPLAY`, `DESCRIPTION:${esc2(title)}`, `TRIGGER;RELATED=START:${trigger}`, `END:VALARM`,
+      `END:VEVENT`].filter(Boolean).map(fold).join("\r\n"));
+  };
+  const t = today(), done = new Set();
+  const addOnce = (uidv, ...rest) => { if (done.has(uidv)) return; done.add(uidv); add(uidv, ...rest); };
   for (const a of apps()) {
     if (onlyId && a.id !== onlyId) continue;
-    if (a.interview && a.interview >= today()) add("iv-" + a.id, a.interview, `Interview: ${a.company}`, a.role || "");
-    if (!onlyId && a.followUp && a.followUp >= today() && ACTIVE.includes(a.stage)) add("fu-" + a.id, a.followUp, `Follow up: ${a.company}`, a.role || "");
+    if (a.interview && a.interview >= t) addOnce("iv-" + a.id, a.interview, `Interview: ${a.company}`, [a.role, a.contact && "Contact: " + a.contact].filter(Boolean).join("\n"), "day-before", a.url);
+    if (onlyId || !ACTIVE.includes(a.stage)) continue;
+    if (a.followUp) addOnce("fu-" + a.id, a.followUp < t ? t : a.followUp, `Follow up: ${a.company}`, a.role || "", "morning", a.url);
+    // Computed follow-up: no reply 11 days after applying, or a task waiting
+    // in screening. These show on Today, so they belong in the calendar too.
+    const x = nextFor(a);
+    if (x && x.k !== "ok" && !a.followUp && !(a.interview && a.interview >= t))
+      addOnce("nudge-" + a.id, x.d < t ? t : x.d, `${x.t}: ${a.company}`, a.role || "", "morning", a.url);
   }
-  if (!onlyId) for (const x of openTasks()) if (x.t.due && x.t.due >= today()) add("t-" + x.t.id, x.t.due, x.t.t, x.name);
+  if (!onlyId) {
+    for (const x of openTasks()) if (x.t.due) addOnce("t-" + x.t.id, x.t.due < t ? t : x.t.due, x.t.t, x.name, "morning");
+    for (const c of people()) {
+      const d = nextTouch(c);
+      if (d && c.every) addOnce("kit-" + c.id, d < t ? t : d, `Keep in touch: ${c.name}`, [c.title, c.company].filter(Boolean).join(", "), "morning");
+      const bd = birthdayIn(c);
+      if (bd != null && bd <= 30) addOnce("bd-" + c.id, plus(t, bd), `Birthday: ${c.name}`, c.company || "", "day-before");
+    }
+  }
   return `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Jx CRM//EN\r\nCALSCALE:GREGORIAN\r\n${E.join("\r\n")}${E.length ? "\r\n" : ""}END:VCALENDAR\r\n`;
 }
 function keysModal() {
@@ -865,10 +1009,16 @@ async function act(a, el) {
     case "closemodal": return closeModal();
     case "closedrawer": return drawClose();
     case "closed": S.showClosed = !S.showClosed; return render();
-    case "fresh": closeModal(); { const old = { apps: S.apps, contacts: S.contacts, meta: S.meta }; await clearAll(); S.meta.demo = false; webSave(); render(); toast("Your CRM is empty and ready", () => { Object.assign(S, old); webSave(); render(); }); } return;
-    case "demo": closeModal(); Object.assign(S, demoData()); webSave(); render(); return toast("Sample data loaded");
-    case "export": return download(`jx-crm-backup-${today()}.json`, JSON.stringify({ apps: S.apps, contacts: S.contacts, meta: { goal: S.meta.goal, name: S.meta.name } }, null, 2), "application/json");
-    case "exportcsv": { const cols = ["company", "role", "stage", "applied", "followUp", "interview", "contact", "contactEmail", "source", "location", "salary", "priority", "url", "notes"]; const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`; return download(`jx-crm-applications-${today()}.csv`, [cols.join(","), ...apps().map(a => cols.map(c => q(c === "stage" ? SN[a.stage] : a[c])).join(","))].join("\n"), "text/csv"); }
+    case "fresh": closeModal(); S.storageWarning = ""; { const old = { apps: S.apps, contacts: S.contacts, meta: S.meta }; await clearAll(); S.meta.demo = false; webSave(); render(); toast("Your CRM is empty and ready", () => { Object.assign(S, old); webSave(); render(); }); } return;
+    case "demo": closeModal(); S.storageWarning = ""; Object.assign(S, demoData()); webSave(); render(); return toast("Sample data loaded");
+    case "export": {
+      const { demo, ...meta } = S.meta;
+      download(`jx-crm-backup-${today()}.json`, JSON.stringify({ app: "jx-crm", version: 2, exported: new Date().toISOString(), apps: S.apps, contacts: S.contacts, meta }, null, 2), "application/json");
+      saveMeta({ lastBackup: today() });
+      return toast("Backup downloaded. It holds applications, people, profile, templates and settings.");
+    }
+    case "corrupt": { const k = corruptKey(); if (k) download("jx-crm-unreadable-data.txt", localStorage.getItem(k) || "", "text/plain"); return; }
+    case "exportcsv": { const cols = ["company", "role", "stage", "applied", "followUp", "interview", "contact", "contactEmail", "source", "location", "salary", "priority", "url", "notes"]; const q = v => { let t = String(v ?? ""); if (/^\s*[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; }; return download(`jx-crm-applications-${today()}.csv`, [cols.join(","), ...apps().map(a => cols.map(c => q(c === "stage" ? SN[a.stage] : a[c])).join(","))].join("\n"), "text/csv"); }
     case "delete": {
       const D = S.drawer; if (!el.classList.contains("del-confirm")) { el.classList.add("del-confirm"); el.textContent = "Click again to delete"; return; }
       drawClose(); return remove(D.type === "app" ? "apps" : "contacts", D.id);
@@ -926,6 +1076,12 @@ function bind() {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#modalRoot").innerHTML ? closeModal() : palette(); return; }
     if (e.key === "Escape") { if ($("#modalRoot").innerHTML) closeModal(); else if (S.drawer) drawClose(); return; }
+    if (e.key === "Tab") {
+      if ($("#modalRoot").innerHTML) { trapTab(e, $("#modalRoot .box")); return; }
+      if (S.drawer && $(".drawer")) { trapTab(e, $(".drawer")); return; }
+    }
+    const row = e.target.closest?.("tr[data-app]");
+    if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openApp(row.dataset.app); return; }
     if (typing || e.metaKey || e.ctrlKey || e.altKey || $("#modalRoot").innerHTML) return;
     if (e.key === "/") { e.preventDefault(); palette(); }
     else if (e.key === "n") { e.preventDefault(); openApp(null); }
@@ -942,7 +1098,8 @@ async function boot() {
   const inClaude = !!(window.claude && window.claude.use);
   if (!inClaude) {
     S.mode = "web"; let j = webLoad(); if (j && j.meta && j.meta.demo && !j.meta.profile) j = null; // refresh old sample data
-    Object.assign(S, j || demoData()); if (!j) webSave();
+    if (j && j.corrupt) { Object.assign(S, { apps: {}, contacts: {}, meta: {} }); }
+    else { Object.assign(S, j || demoData()); if (!j) webSave(); }
     S.ready = true; render();
     fetch("/api/ai").then(r => r.ok ? r.json() : null).then(j => { if (j && j.ok) { S.ai = true; render(); } }).catch(() => {});
     return;
