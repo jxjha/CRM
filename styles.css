@@ -462,3 +462,7 @@ tr.click:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .tabs{overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 .tabs button{white-space:nowrap}
+
+.bar{grid-template-columns:minmax(0,13em) minmax(0,1fr) 4.6em}
+.bar b{white-space:nowrap}
+@media (max-width:640px){.bar{grid-template-columns:minmax(0,8.5em) minmax(0,1fr) 4.6em}}

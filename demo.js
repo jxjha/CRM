@@ -61,7 +61,7 @@ export function demoData() {
       priority: x.priority || "", source: x.source || "", location: x.location || "", salary: x.salary || "",
       contact: x.contact || "", contactId: x.contact ? cid[x.contact] || "" : "", contactEmail: x.contactEmail || "",
       interview: x.interview != null ? ago(x.interview) : "", followUp: x.followUp != null ? ago(x.followUp) : "",
-      url: x.url || "", notes: x.notes || "", log, lastTouch: log[log.length - 1].d, everScreen: ["screening", "interview", "offer"].includes(stage) || !!x.tl,
+      url: x.url || "", notes: x.notes || "", log, lastTouch: log[log.length - 1].d, everScreen: ["screening", "interview", "offer"].includes(stage) || (x.tl || []).some(([, t]) => /screen|interview|offer|case study|onsite|take-home/i.test(t)),
     };
   });
   // a sprinkle of extra activity so the heatmap looks lived in
@@ -110,5 +110,5 @@ export function demoData() {
     a.log.sort((p, q) => p.d.localeCompare(q.d));
   });
   const profile = "Founder's Associate and product generalist with an engineering master's degree. Product management, roadmap, user research, go-to-market and GTM work for B2B SaaS startups. Performance marketing with Google Ads, Meta Ads, SEO, analytics and A/B testing. Business development, partnerships, negotiation and stakeholder management. Market research, data analysis, SQL, Excel, dashboards and KPIs. Tools: Notion, HubSpot, Figma, Jira. Strong communication and presentation. English fluent, German B2.";
-  return { apps, contacts, meta: { goal: 10, demo: true, profile } };
+  return { apps, contacts, meta: { goal: 10, demo: true, demoVersion: 3, profile } };
 }

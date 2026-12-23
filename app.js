@@ -1290,7 +1290,7 @@ async function boot() {
   if (!inClaude) {
     S.mode = "web"; let j = webLoad();
     // refresh old sample data (pre-profile, or before document versions existed)
-    if (j && j.meta && j.meta.demo && (!j.meta.profile || !Object.values(j.apps || {}).some(a => docsOf(a).length))) j = null;
+    if (j && j.meta && j.meta.demo && j.meta.demoVersion !== 3) j = null;
     if (j && j.corrupt) { Object.assign(S, { apps: {}, contacts: {}, meta: {} }); }
     else { Object.assign(S, j || demoData()); if (!j) webSave(); }
     S.ready = true; render();
