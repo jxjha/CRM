@@ -442,3 +442,23 @@ tr.click:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0E0E10;--line:#2C2C30;--muted:#A1A1A6}.banner.warn{background:#2A2113}}
 :root[data-theme="dark"]{--bg:#0E0E10;--line:#2C2C30;--muted:#A1A1A6}
 :root[data-theme="dark"] .banner.warn{background:#2A2113}
+
+/* documents: exact CV / cover letter version per application */
+.pill.cv{background:var(--bg);color:var(--ink);max-width:100%}
+.pill.cv svg{width:11px;height:11px;flex:none}
+.docrow{display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;padding:12px 8px;align-items:start}
+.docrow+.docrow{box-shadow:0 -1px 0 var(--line)}
+.docic{--r:10px;width:36px;height:36px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);border-radius:10px}
+.docic svg{width:17px;height:17px}
+.docmain .t{font-weight:600;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.docmain .s{font-size:12.5px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.docacts{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.checkrow{display:flex;gap:9px;align-items:center;font-size:13.5px;cursor:pointer}
+.checkrow input{width:17px;height:17px;accent-color:var(--accent)}
+.docsum{--r:14px;display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 14px;background:var(--bg);border:1px solid var(--line)}
+.docsum svg{width:18px;height:18px;color:var(--accent)}
+.docsum b{display:block;font-size:13.5px}
+.docsum small{color:var(--muted);font-size:12px}
+.tabs{overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{white-space:nowrap}

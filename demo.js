@@ -91,6 +91,24 @@ export function demoData() {
   for (const [k, v] of Object.entries(TG)) contacts[k].tags = v;
   const bd = n => { const d = new Date(); d.setDate(d.getDate() + n); return `1991-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
   contacts.demo_c7.birthday = bd(3); contacts.demo_c9.birthday = bd(40);
+  // exact document versions sent, so Documents and Insights have something to show
+  const CVV = [
+    ["Designer v2 · company palette", "Cream + Electric Blue Editorial"],
+    ["Clean Slash v3", "Clean Slash Timeline"],
+    ["Designer v1 · company palette", "Designer (company palette)"],
+    ["Generic one-page v1", "Generic one-page"],
+    ["Corporate Grid v1", "Taupe Corporate Grid"],
+  ];
+  const cvPick = [0, 1, 0, 1, 3, 3, 2, 0, 1, 0, 1, 2, 4, 0, 3, 3, 3, 4, 3, 3, 4, 3, 4, null, null];
+  Object.values(apps).forEach((a, i) => {
+    const pick = cvPick[i];
+    if (pick == null || !a.applied) return;
+    const [version, template] = CVV[pick];
+    a.docs = [{ id: "demo_d" + i, kind: "CV", version, template, fileName: "CV-" + a.company.replace(/[^A-Za-z]+/g, "-") + ".pdf", sent: a.applied, primary: true, notes: pick < 3 ? "Tailored bullets and keywords for this role." : "" }];
+    if ([0, 1, 7, 9, 13].includes(i)) a.docs.push({ id: "demo_dc" + i, kind: "Cover letter", version: "Cover letter v" + (i % 2 + 1) + " · " + a.company, sent: a.applied, primary: true });
+    a.log.push({ d: a.applied, t: "Sent CV: " + version });
+    a.log.sort((p, q) => p.d.localeCompare(q.d));
+  });
   const profile = "Founder's Associate and product generalist with an engineering master's degree. Product management, roadmap, user research, go-to-market and GTM work for B2B SaaS startups. Performance marketing with Google Ads, Meta Ads, SEO, analytics and A/B testing. Business development, partnerships, negotiation and stakeholder management. Market research, data analysis, SQL, Excel, dashboards and KPIs. Tools: Notion, HubSpot, Figma, Jira. Strong communication and presentation. English fluent, German B2.";
   return { apps, contacts, meta: { goal: 10, demo: true, profile } };
 }

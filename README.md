@@ -13,6 +13,7 @@ The public site starts with sample data. Every company and person in it is made 
 - **People**: recruiters, hiring managers and your network. Pick how often to keep in touch and they come back to Today when it is time. A warmth bar shows who is going cold.
 - **Insights**: funnel, applications per week, which kinds of role reply most, and how long rejections take. The page states how each number is counted. Past first step means screening or beyond at any point, not only the current stage.
 - **Claude**: in any application or person, Claude writes a follow-up, a thank-you note, a referral ask, interview prep, a company brief, a fit read or a cover letter. Paste a job post or an email and Claude fills in a new record for you to check before it saves.
+- **Documents**: log the exact CV and cover letter version sent with each application, with template/design, sent date, tailoring notes, a link, and the file itself attached (stored in this browser's IndexedDB, embedded in backups). The sent CV shows on the pipeline card and table, search finds it, and Insights shows which CV version gets replies.
 - **Fit score**: save your profile once (your CV or skills), paste a job post into an application, and see a keyword fit score plus the keywords you match and the ones you are missing. Computed in the browser. Nothing is sent anywhere.
 - **Tasks, templates, tags, birthdays**: to-dos with due dates, email templates that fill in from the record and work without AI, tags for people, and birthday reminders a week ahead.
 - **Calendar export**: an .ics file with interviews, follow-ups (including computed no-reply follow-ups), tasks, keep-in-touch dates and birthdays. Interviews remind you the day before. The rest remind you at 9am on the day.
@@ -22,11 +23,11 @@ The public site starts with sample data. Every company and person in it is made 
 
 On the web, your CRM lives in this browser, in localStorage under the key `jxcrm.v2`. There is no account and no server copy. Clearing site data deletes it.
 
-A backup file (Data and sync, then Download a backup) holds every application and person with notes, timelines, tasks and job descriptions, plus your profile, email templates, weekly goal and name. It does not hold your theme choice, anything in Gmail or Notion, or AI drafts you have not saved. Restoring merges into what is here. Records with the same id are overwritten. Records only in this browser stay.
+A backup file (Data and sync, then Download a backup) holds every application and person with notes, timelines, tasks, job descriptions and logged documents (CV and cover letter versions, with attached files embedded as base64), plus your profile, email templates, weekly goal and name. It does not hold your theme choice, anything in Gmail or Notion, or AI drafts you have not saved. Restoring merges into what is here. Records with the same id are overwritten. Records only in this browser stay.
 
 The app reminds you when the last backup is 30 days old or missing. If saved data cannot be read, the app keeps a copy of the unreadable data in this browser, says so on screen, and lets you download it from Data and sync. It does not quietly start over. If a save fails, for example because storage is full, the app says so and points you to the backup.
 
-CSV import accepts comma, semicolon (German Excel) and tab separated files up to 2 MB and 2,000 rows, with English or German headers. Rows that match an existing company, role and applied date are skipped as duplicates, and the result says how many were skipped. CSV export is applications only, without timelines or tasks, so it is not a full backup. Cells starting with =, +, - or @ are prefixed so spreadsheets do not run them as formulas.
+CSV import accepts comma, semicolon (German Excel) and tab separated files up to 2 MB and 2,000 rows, with English or German headers. Rows that match an existing company, role and applied date are skipped as duplicates, and the result says how many were skipped. CSV export is applications only, with CV and cover letter version columns but without timelines, tasks or attached files, so it is not a full backup. CSV import reads cvVersion, cvTemplate and coverLetterVersion columns (also CV version / Resume version / Cover letter headers). Cells starting with =, +, - or @ are prefixed so spreadsheets do not run them as formulas.
 
 ## How it is built
 
@@ -69,7 +70,7 @@ Import the repo in Vercel. There is nothing to configure and no build step. Clau
 
 ## Honest limits
 
-- Web data is one browser only. No sync, no account, no recovery without a backup file.
+- Web data is one browser only, attached document files included (IndexedDB). No sync, no account, no recovery without a backup file.
 - The rate limit is per instance, as described above.
 - Fit score is keyword overlap, not a judgement of fit.
 - Insights depend on what you log. Rejection timing only counts rejections with a date in the timeline or notes.

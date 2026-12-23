@@ -20,6 +20,8 @@ const ACTIVE = ["applied", "screening", "interview", "offer"];
 const MOVED = ["screening", "interview", "offer"];
 const NUDGE = 11; // days without a reply before a follow-up is due
 const KINDS = ["Recruiter", "Hiring manager", "Founder", "Network", "Referral", "Mentor"];
+const DOC_KINDS = ["CV", "Cover letter", "Portfolio", "Other"];
+const CV_TEMPLATES = ["Clean Slash Timeline", "Cream + Electric Blue Editorial", "Grey Grid + Asterisk", "Table Grid", "White + Red Micro-accent", "Taupe Corporate Grid", "Soft Mint Minimal", "Acid Yellow Cards", "Lime Band Timeline", "Designer (company palette)", "Generic one-page"];
 const CADENCE = [[0, "No reminder"], [7, "Every week"], [14, "Every 2 weeks"], [30, "Every month"], [60, "Every 2 months"], [90, "Every quarter"], [180, "Every 6 months"]];
 const NOTION_DS = "collection://ae2f095f-c992-4f8a-8773-3b61e224add6";
 const LS = "jxcrm.v2";
@@ -48,6 +50,16 @@ const av = (name, cls = "") => `<span class="av ${cls}" style="--h:${hue(name)}"
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const apps = () => Object.entries(S.apps).map(([id, a]) => ({ id, ...a }));
 const people = () => Object.entries(S.contacts).map(([id, c]) => ({ id, ...c }));
+/* documents sent with an application: exact CV / cover letter version.
+   a.docs = [{id, kind, version, template, fileName, url, sent, notes,
+              primary, fileId, fileSize, fileType}]
+   Attached files live in IndexedDB (see file store below), never in the
+   record itself, so localStorage stays small. */
+const docsOf = a => (Array.isArray(a?.docs) ? a.docs : []).filter(d => d && typeof d === "object");
+const primaryDoc = (a, kind = "CV") => docsOf(a).find(d => d.kind === kind && d.primary) || docsOf(a).find(d => d.kind === kind) || null;
+const cvLabel = a => { const d = primaryDoc(a); return d ? (d.version || d.template || d.fileName || "") : ""; };
+const docText = a => docsOf(a).map(d => [d.kind, d.version, d.template, d.fileName].join(" ")).join(" ");
+const fmtSize = n => !n ? "" : n < 1024 ? n + " B" : n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
 const asObj = p => { if (p == null) return null; if (typeof p === "string") { try { return JSON.parse(p); } catch { return null; } } return p; };
 const payloadOf = r => { const p = asObj(r && r.payload); if (p) return p; for (const b of (r && r.content) || []) if (b.type === "text") { const o = asObj(b.text); if (o) return o; } return null; };
 
@@ -114,6 +126,44 @@ function webSave() {
     return false;
   }
 }
+/* Attached document files (the exact CV PDF you sent) live in IndexedDB
+   in this browser. The record only keeps the file id, name and size.
+   Backups embed the files as base64 so a restore brings them back. */
+const FILE_MAX = 10_000_000;
+let fileDbP = null;
+function fileDb() {
+  if (!fileDbP) fileDbP = new Promise((res, rej) => {
+    if (!window.indexedDB) return rej(new Error("no indexeddb"));
+    const r = indexedDB.open("jxcrm-files", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("files");
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }).catch(e => { fileDbP = null; throw e; });
+  return fileDbP;
+}
+async function fileOp(mode, fn) {
+  const db = await fileDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("files", mode), rq = fn(tx.objectStore("files"));
+    tx.oncomplete = () => res(rq && rq.result);
+    tx.onerror = () => rej(tx.error);
+    tx.onabort = () => rej(tx.error);
+  });
+}
+const filePut = (id, blob) => fileOp("readwrite", s => s.put(blob, id));
+const fileGet = id => fileOp("readonly", s => s.get(id));
+const fileDel = id => fileOp("readwrite", s => s.delete(id)).catch(() => {});
+async function fileClear() { try { await fileOp("readwrite", s => s.clear()); } catch {} }
+async function blobToB64(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer()); let bin = "";
+  for (let i = 0; i < buf.length; i += 32768) bin += String.fromCharCode(...buf.subarray(i, i + 32768));
+  return btoa(bin);
+}
+function b64ToBlob(b64, type) {
+  const bin = atob(b64), buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return new Blob([buf], { type: type || "application/octet-stream" });
+}
 const bucket = col => (col === "apps" ? S.apps : S.contacts);
 async function save(col, id, obj, quiet) {
   obj.updated = new Date().toISOString();
@@ -134,6 +184,9 @@ async function remove(col, id) {
   const old = bucket(col)[id]; if (!old) return;
   delete bucket(col)[id]; render();
   if (S.db) { try { await S.db.doc(col + "/" + id).delete(); } catch (e) { toast("Could not delete: " + (e.message || e)); } } else webSave();
+  // Attached files go too, but only once the undo window has passed.
+  const fids = docsOf(old).map(d => d.fileId).filter(Boolean);
+  if (fids.length) setTimeout(() => { if (!bucket(col)[id]) fids.forEach(fileDel); }, 7000);
   toast((col === "apps" ? old.company : old.name) + " deleted", () => save(col, id, old));
 }
 async function saveMeta(patch) {
@@ -385,7 +438,7 @@ function heatmap() {
 /* ---------------- Pipeline ---------------- */
 function filtered() {
   const q = S.q.toLowerCase();
-  return apps().filter(a => (!q || [a.company, a.role, a.contact, a.location, a.notes, a.source, a.tags].join(" ").toLowerCase().includes(q)) &&
+  return apps().filter(a => (!q || [a.company, a.role, a.contact, a.location, a.notes, a.source, a.tags, docText(a)].join(" ").toLowerCase().includes(q)) &&
     (S.filter === "all" || (S.filter === "due" ? (nextFor(a) && nextFor(a).k !== "ok") : S.filter === "high" ? a.priority === "High" : true)));
 }
 function vPipe() {
@@ -402,14 +455,14 @@ function vPipe() {
     ${S.layout === "board" ? `<button class="chip" type="button" data-act="closed" aria-pressed="${!!S.showClosed}">Show closed</button>` : ""}
   </div>
   ${S.layout === "board" ? `<div class="board" id="board">${cols.map(s => { const L = A.filter(a => a.stage === s.k).sort(sortBy || ((p, q) => 0)); return `<div class="col" data-stage="${s.k}" style="--c:${s.c}"><h3>${s.n}<span>${L.length}</span></h3>${L.slice(0, 60).map(card).join("")}${L.length > 60 ? `<p class="more">${L.length - 60} more, use the filter</p>` : ""}${!L.length ? `<p class="more">Drop here</p>` : ""}</div>`; }).join("")}</div>`
-    : `<div class="panel scroll"><table><thead><tr>${[["company", "Company"], ["stage", "Stage"], ["applied", "Applied"], ["fit", "Fit"], ["excite", "Excitement"]].map(([k, n]) => `<th scope="col"${k === "excite" ? ' class="hm"' : ""} aria-sort="${S.sort === k ? "descending" : "none"}"><button type="button" data-sort="${k}" aria-label="Sort by ${n}">${n}${S.sort === k ? " ↓" : ""}</button></th>`).join("")}<th scope="col" class="hm">Next</th><th scope="col" class="hm">Source</th></tr></thead><tbody>
-      ${A.sort(sortBy).map(a => `<tr class="click" tabindex="0" data-app="${esc(a.id)}" aria-label="Open ${esc(a.company)}${a.role ? ", " + esc(a.role) : ""}"><td><div style="display:flex;gap:10px;align-items:center">${av(a.company)}<div><b>${esc(a.company)}</b><div class="note">${esc(a.role)}</div></div></div></td><td><span class="pill dot" style="--c:${SC[a.stage]}">${esc(SN[a.stage])}</span></td><td>${esc(fmt(a.applied))}</td><td class="num">${fitOf(a) ? fitOf(a).score + "%" : '<span class="note">n/a</span>'}</td><td class="hm">${a.excite ? dots(+a.excite) : '<span class="note">n/a</span>'}</td><td class="hm">${pill(nextFor(a))}</td><td class="hm">${esc(a.source)}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Nothing matches.</td></tr>`}</tbody></table></div>`}`;
+    : `<div class="panel scroll"><table><thead><tr>${[["company", "Company"], ["stage", "Stage"], ["applied", "Applied"], ["fit", "Fit"], ["excite", "Excitement"]].map(([k, n]) => `<th scope="col"${k === "excite" ? ' class="hm"' : ""} aria-sort="${S.sort === k ? "descending" : "none"}"><button type="button" data-sort="${k}" aria-label="Sort by ${n}">${n}${S.sort === k ? " ↓" : ""}</button></th>`).join("")}<th scope="col" class="hm">CV sent</th><th scope="col" class="hm">Next</th><th scope="col" class="hm">Source</th></tr></thead><tbody>
+      ${A.sort(sortBy).map(a => `<tr class="click" tabindex="0" data-app="${esc(a.id)}" aria-label="Open ${esc(a.company)}${a.role ? ", " + esc(a.role) : ""}"><td><div style="display:flex;gap:10px;align-items:center">${av(a.company)}<div><b>${esc(a.company)}</b><div class="note">${esc(a.role)}</div></div></div></td><td><span class="pill dot" style="--c:${SC[a.stage]}">${esc(SN[a.stage])}</span></td><td>${esc(fmt(a.applied))}</td><td class="num">${fitOf(a) ? fitOf(a).score + "%" : '<span class="note">n/a</span>'}</td><td class="hm">${a.excite ? dots(+a.excite) : '<span class="note">n/a</span>'}</td><td class="hm">${cvLabel(a) ? esc(cvLabel(a)) : '<span class="note">not logged</span>'}</td><td class="hm">${pill(nextFor(a))}</td><td class="hm">${esc(a.source)}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">Nothing matches.</td></tr>`}</tbody></table></div>`}`;
   const q = $("#q"); q.oninput = () => { S.q = q.value; const p = q.selectionStart; vPipe(); const n = $("#q"); n.focus(); n.setSelectionRange(p, p); };
   if (S.layout === "board") dnd();
 }
 function card(a) {
   const x = nextFor(a), d = since(a.applied);
-  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}"${S.movingId ? ` style="view-transition-name:${S.movingId === a.id ? "moving-card" : vtName(a.id)}"` : ""} aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill hi">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}${(f => f ? `<span class="pill fit" title="Keyword fit with your profile">Fit ${f.score}%</span>` : "")(fitOf(a))}</div></div>`;
+  return `<div class="card" role="button" tabindex="0" data-app="${esc(a.id)}"${S.movingId ? ` style="view-transition-name:${S.movingId === a.id ? "moving-card" : vtName(a.id)}"` : ""} aria-label="${esc(a.company + ", " + (a.role || ""))}"><div class="row">${av(a.company)}<div><div class="t">${esc(a.company)}</div></div></div><div class="s">${esc(a.role || "Role not named")}</div><div class="meta">${a.priority === "High" ? '<span class="pill hi">High</span>' : ""}${d != null ? `<span>${d === 0 ? "today" : d + "d"}</span>` : ""}${a.contact ? `<span>· ${esc(a.contact.split(" ")[0])}</span>` : ""}${pill(x)}${cvLabel(a) ? `<span class="pill cv" title="CV version sent">${I.doc}CV · ${esc(cvLabel(a))}</span>` : ""}${(f => f ? `<span class="pill fit" title="Keyword fit with your profile">Fit ${f.score}%</span>` : "")(fitOf(a))}</div></div>`;
 }
 const dots = n => `<span class="dots" role="img" aria-label="Excitement ${n} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= n ? "on" : ""}"></i>`).join("")}</span>`;
 // pointer-based drag and drop: works with mouse, pen and touch (long press)
@@ -528,6 +581,11 @@ function vInsights() {
   const fam = Object.entries(famCount).map(([l, [sent, moved]]) => [l, sent, moved]).sort((a, b) => b[2] / b[1] - a[2] / a[1]);
   const src = {}; A.forEach(a => { const k = a.source || "Not set"; src[k] = src[k] || [0, 0]; src[k][0]++; if (pastOf(a)) src[k][1]++; });
   const srcs = Object.entries(src).sort((a, b) => b[1][0] - a[1][0]).slice(0, 6);
+  // Reply rate by the primary CV version logged as sent.
+  const cvs = {}; A.forEach(a => { const k = cvLabel(a) || "No CV logged"; cvs[k] = cvs[k] || [0, 0]; cvs[k][0]++; if (pastOf(a)) cvs[k][1]++; });
+  const cvRows = Object.entries(cvs).map(([l, [sent, moved]]) => [l, sent, moved])
+    .sort((a, b) => (a[0] === "No CV logged") - (b[0] === "No CV logged") || b[2] / b[1] - a[2] / a[1] || b[1] - a[1]).slice(0, 8);
+  const cvLogged = A.filter(a => cvLabel(a)).length;
   const best = fam.find(f => f[1] >= 3);
   const bar = (l, v, max, c, right) => `<div class="bar"><span>${esc(l)}</span><span class="tr"><i data-w="${max ? Math.max(3, v / max * 100) : 0}" style="--c:${c || "var(--m1)"}"></i></span><b>${right ?? v}</b></div>`;
   $("#view").innerHTML = `
@@ -539,6 +597,7 @@ function vInsights() {
     <section class="panel"><div class="sec"><h2>Applications per week</h2><small>last 10 calendar weeks, by applied date. Empty weeks count.</small></div><div class="bars">${n ? weeks.map(([k, v]) => bar("Week of " + fmt(k), v, Math.max(1, ...weeks.map(w => w[1])))).join("") : '<p class="empty">No data yet.</p>'}</div></section>
     <section class="panel"><div class="sec"><h2>What gets replies</h2><small>by role family</small></div><div class="bars">${fam.map(([l, sent, moved]) => bar(l, moved, sent, "var(--accent)", `${moved}/${sent} · ${Math.round(moved / sent * 100)}%`)).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of sent applications in each family that reached screening or beyond. Each role counts in one family only.</p></section>
     <section class="panel"><div class="sec"><h2>Where you apply</h2><small>sent, and how many moved on</small></div><div class="bars">${srcs.map(([l, [sent, moved]]) => bar(l, sent, n, "var(--m2)", `${sent} sent · ${moved} moved`)).join("") || '<p class="empty">No data yet.</p>'}</div></section>
+    <section class="panel"><div class="sec"><h2>Which CV gets replies</h2><small>by CV version sent · ${cvLogged} of ${n} logged</small></div><div class="bars">${cvRows.map(([l, sent, moved]) => bar(l, moved, sent, "var(--good)", `${moved}/${sent} · ${Math.round(moved / sent * 100)}%`)).join("") || '<p class="empty">No data yet.</p>'}</div><p class="note">Share of applications sent with each CV version that reached screening or beyond. Log the exact version on the Documents tab of each application. Small numbers, so read it as a signal.</p></section>
   </div>
   <section class="panel defs"><div class="sec"><h2>How these numbers are counted</h2></div>
     <ul>
@@ -547,6 +606,7 @@ function vInsights() {
       <li><b>Reached interview / offer</b> counts the furthest stage ever reached, not only the current stage.</li>
       <li><b>Silent</b> means still in Applied ${NUDGE} or more days after applying, with no stage change since.</li>
       <li><b>Rejection time</b> uses the rejection date in the timeline or notes. Rejections without a date are left out of the median.</li>
+      <li><b>CV version</b> is the primary CV logged as sent on the Documents tab. Applications without one count under No CV logged.</li>
     </ul></section>`;
   requestAnimationFrame(() => document.querySelectorAll(".bar i[data-w]").forEach(i => i.style.width = i.dataset.w + "%"));
 }
@@ -571,13 +631,13 @@ function drawRefresh(first) {
   if (D.id && !rec) { drawClose(); return; }
   const title = isApp ? (rec.company || "New application") : (rec.name || "New person");
   const sub = isApp ? (rec.role || "") : [rec.title, rec.company].filter(Boolean).join(" · ");
-  const tabs = D.id ? (isApp ? [["details", "Details"], ["fit", "Fit"], ["tasks", "Tasks"], ["timeline", "Timeline"], ["claude", "Write"]] : [["details", "Details"], ["tasks", "Tasks"], ["timeline", "Timeline"], ["claude", "Write"]]) : [["details", "Details"]];
+  const tabs = D.id ? (isApp ? [["details", "Details"], ["docs", "Documents"], ["fit", "Fit"], ["tasks", "Tasks"], ["timeline", "Timeline"], ["claude", "Write"]] : [["details", "Details"], ["tasks", "Tasks"], ["timeline", "Timeline"], ["claude", "Write"]]) : [["details", "Details"]];
   el.innerHTML = `
   <div class="dh">${av(title, isApp ? "lg" : "round lg")}<div><h2 id="dTitle">${esc(title)}</h2><div class="s">${esc(sub)}</div></div><button class="btn ghost x" type="button" data-act="closedrawer" aria-label="Close">${I.x}</button></div>
   ${isApp && D.id ? `<div style="padding:0 24px 14px;display:grid;gap:10px"><div class="stages" role="group" aria-label="Stage">${STAGES.map(s => `<button type="button" data-stage-set="${s.k}" style="--c:${s.c}" aria-pressed="${rec.stage === s.k}">${s.n}</button>`).join("")}</div>${rec.interview && rec.interview >= today() ? `<div><button class="btn sm" type="button" data-act="icsone">${I.cal}Add interview to calendar</button></div>` : ""}</div>` : ""}
   ${!isApp && D.id ? `<div style="padding:0 24px 14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm pri" type="button" data-act="contacted">Talked today</button>${rec.email ? `<a class="btn sm" href="mailto:${esc(rec.email)}">${I.mail}Email</a>` : ""}${okUrl(rec.linkedin) ? `<a class="btn sm" href="${esc(rec.linkedin)}" target="_blank" rel="noopener">LinkedIn</a>` : ""}</div>` : ""}
   <div class="tabs" role="tablist" aria-label="Record sections">${tabs.map(([k, n]) => `<button type="button" role="tab" id="tab-${k}" data-tab="${k}" aria-selected="${D.tab === k}" aria-controls="dBody">${n}</button>`).join("")}</div>
-  <div class="db" id="dBody" role="tabpanel" aria-labelledby="tab-${D.tab}">${D.tab === "details" ? (isApp ? appForm(rec) : personForm(rec)) : D.tab === "timeline" ? timeline(rec) : D.tab === "fit" ? fitTab(rec) : D.tab === "tasks" ? tasksTab(rec) : claudeTab(rec, isApp)}</div>
+  <div class="db" id="dBody" role="tabpanel" aria-labelledby="tab-${D.tab}">${D.tab === "details" ? (isApp ? appForm(rec) : personForm(rec)) : D.tab === "timeline" ? timeline(rec) : D.tab === "docs" ? docsTab(rec) : D.tab === "fit" ? fitTab(rec) : D.tab === "tasks" ? tasksTab(rec) : claudeTab(rec, isApp)}</div>
   <div class="df">${D.id ? `<button class="btn ghost" type="button" data-act="delete">Delete</button>` : ""}<span class="sp"></span>${D.tab === "details" ? `<button class="btn" type="button" data-act="closedrawer">Cancel</button><button class="btn pri" type="submit" form="dForm">Save</button>` : `<button class="btn" type="button" data-act="closedrawer">Done</button>`}</div>`;
   const f = $("#dForm"); if (f) f.onsubmit = e => { e.preventDefault(); isApp ? saveApp(f) : savePerson(f); };
 }
@@ -593,6 +653,10 @@ function appForm(a) {
     ${fld("source", "Source", a.source, "text", 'list="srcList"')}${fld("location", "Location", a.location)}
     ${fld("salary", "Salary", a.salary)}${fld("url", "Job link", a.url, "url", 'placeholder="https://"')}
     <label class="f">Excitement<select name="excite">${[["", "Not set"], ["1", "1 · Low"], ["2", "2"], ["3", "3 · Interested"], ["4", "4"], ["5", "5 · Dream job"]].map(([v, n]) => `<option value="${v}" ${String(a.excite || "") === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>${fld("tags", "Tags", a.tags, "text", 'placeholder="remote, startup"')}</div>
+    ${!S.drawer.id ? `<div class="f2"><label class="f">CV version sent<input name="cvVersion" list="cvVersionsNew" placeholder="Designer v2 · company palette"></label><label class="f">CV template<input name="cvTemplate" list="cvTemplatesNew" placeholder="Clean Slash Timeline"></label></div>
+    <datalist id="cvVersionsNew">${[...new Set(apps().flatMap(x => docsOf(x).map(d => d.version).filter(Boolean)))].map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    <datalist id="cvTemplatesNew">${CV_TEMPLATES.map(v => `<option value="${esc(v)}">`).join("")}</datalist>`
+    : `<div class="docsum"><span>${I.doc}</span><span><b>${cvLabel(a) ? "CV sent: " + esc(cvLabel(a)) : "No CV version logged"}</b><small>${docsOf(a).length ? plural(docsOf(a).length, "document") + " on file" : "Log the exact version you sent"}</small></span><button class="btn sm" type="button" data-open-tab="docs">Documents</button></div>`}
     <label class="f">Notes<textarea name="notes" placeholder="What matters about this one?">${esc(a.notes || "")}</textarea></label>
     <label class="f">Job description<textarea name="jd" placeholder="Paste the job post. It powers the fit score and Claude's prep." style="min-height:90px">${esc(a.jd || "")}</textarea></label>
     ${a.notion && okUrl(a.notion) ? `<a class="note" href="${esc(a.notion)}" target="_blank" rel="noopener">Open in Notion</a>` : ""}
@@ -609,6 +673,106 @@ function personForm(c) {
     ${fld("last", "Last talked", c.last, "date")}<label class="f">Keep in touch<select name="every">${CADENCE.map(([v, n]) => `<option value="${v}" ${+(c.every || 0) === v ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
     <label class="f">Notes<textarea name="notes" placeholder="How you met, what they care about, what you promised">${esc(c.notes || "")}</textarea></label>
     ${linked.length ? `<div><div class="sec"><h2 style="font-size:16px">Applications</h2></div><div class="list">${linked.map(a => item(a, nextFor(a))).join("")}</div></div>` : ""}</form>`;
+}
+function docsTab(a) {
+  const D = S.drawer, L = docsOf(a).slice().sort((p, q) => (q.primary - p.primary) || (q.sent || "").localeCompare(p.sent || ""));
+  const cv = primaryDoc(a), cl = primaryDoc(a, "Cover letter");
+  const editing = D.docEdit ? L.find(d => d.id === D.docEdit) : null;
+  const versions = [...new Set(apps().flatMap(x => docsOf(x).map(d => d.version).filter(Boolean)))].sort();
+  const row = d => `<div class="docrow">
+    <span class="docic">${I.doc}</span>
+    <div class="docmain"><div class="t">${esc(d.version || d.fileName || d.kind)} ${d.primary ? '<span class="pill ok">sent</span>' : ""}</div>
+    <div class="s">${esc([d.kind, d.template, d.fileName && d.fileName !== d.version ? d.fileName : "", d.sent ? "sent " + fmt(d.sent) : "", d.fileSize ? fmtSize(d.fileSize) : ""].filter(Boolean).join(" · "))}</div>
+    ${d.notes ? `<div class="s">${esc(d.notes)}</div>` : ""}
+    <div class="docacts">
+      ${d.fileId ? `<button class="btn sm" type="button" data-doc-act="download" data-doc="${esc(d.id)}">Download file</button>` : ""}
+      ${okUrl(d.url) ? `<a class="btn sm" href="${esc(d.url)}" target="_blank" rel="noopener">Open link</a>` : ""}
+      ${!d.primary ? `<button class="btn sm" type="button" data-doc-act="primary" data-doc="${esc(d.id)}">Mark as sent</button>` : ""}
+      <button class="btn sm ghost" type="button" data-doc-act="edit" data-doc="${esc(d.id)}">Edit</button>
+      <button class="btn sm ghost" type="button" data-doc-act="remove" data-doc="${esc(d.id)}">Remove</button>
+    </div></div></div>`;
+  return `<div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:0">
+      <div class="stat"><span>CV sent</span><b style="font-size:15px;line-height:1.3">${cv ? esc(cv.version || cv.template || cv.fileName) : "Not logged"}</b></div>
+      <div class="stat"><span>cover letter</span><b style="font-size:15px;line-height:1.3">${cl ? esc(cl.version || cl.fileName || "Logged") : "Not logged"}</b></div>
+      <div class="stat"><span>documents</span><b>${L.length}</b></div></div>
+    ${L.length ? `<div class="list">${L.map(row).join("")}</div>` : `<div class="empty"><b>No documents logged yet.</b>Add the exact CV version you sent, so before an interview you can pull up precisely what they read, and Insights can show which version gets replies.</div>`}
+    <form id="docForm" class="stack" style="gap:12px">
+      <div class="sec"><h2>${editing ? "Edit document" : "Log a document"}</h2><small>version, template and the file itself</small></div>
+      <div class="f2"><label class="f">Type<select name="kind">${DOC_KINDS.map(k => `<option ${editing && editing.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+      <label class="f">Version<input name="version" list="cvVersions" value="${esc(editing?.version || "")}" placeholder="Designer v2 · company palette" data-focus></label>
+      <label class="f">Template / design<input name="template" list="cvTemplates" value="${esc(editing?.template || "")}" placeholder="Clean Slash Timeline"></label>
+      ${fld("sent", "Sent on", editing?.sent || a.applied || today(), "date")}
+      ${fld("url", "Link (optional)", editing?.url || "", "url", 'placeholder="https://…"')}
+      <label class="f">Attach the file (optional, max 10 MB)<input name="file" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,application/pdf"></label></div>
+      <label class="f">Notes<textarea name="notes" placeholder="What was tailored for this one? Page 2 strategy, keywords added, photo or no photo…">${esc(editing?.notes || "")}</textarea></label>
+      <label class="checkrow"><input type="checkbox" name="primary" ${!editing || editing.primary ? "checked" : ""}> This is the version I actually sent</label>
+      <div style="display:flex;gap:8px">${editing ? `<button class="btn" type="button" data-doc-act="cancel">Cancel</button>` : ""}<span class="sp" style="flex:1"></span><button class="btn pri" type="submit">${editing ? "Save document" : "Log document"}</button></div>
+      <p class="note" style="margin:0">Attached files stay in this browser and are included in your backup file. Nothing is uploaded.</p>
+      <datalist id="cvVersions">${versions.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+      <datalist id="cvTemplates">${CV_TEMPLATES.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    </form>`;
+}
+async function saveDoc(f) {
+  const D = S.drawer, a = S.apps[D.id]; if (!a) return;
+  const fd = new FormData(f), file = fd.get("file");
+  const kind = DOC_KINDS.includes(fd.get("kind")) ? fd.get("kind") : "CV";
+  let version = String(fd.get("version") || "").trim().slice(0, 200);
+  if (file && file.size > FILE_MAX) return toast("That file is over 10 MB. Log the version without attaching it.");
+  if (!version && !(file && file.name)) return toast("Name the version, like Designer v2, or attach the file");
+  if (!version) version = file.name.replace(/\.[^.]+$/, "");
+  const old = D.docEdit ? docsOf(a).find(d => d.id === D.docEdit) : null;
+  const doc = { ...(old || {}), id: old?.id || uid("d_"), kind, version,
+    template: String(fd.get("template") || "").trim().slice(0, 200),
+    sent: String(fd.get("sent") || ""), url: okUrl(fd.get("url")) ? String(fd.get("url")).slice(0, 500) : "",
+    notes: String(fd.get("notes") || "").trim().slice(0, 2000), primary: !!fd.get("primary") };
+  let fileNote = "";
+  if (file && file.size) {
+    const fid = old?.fileId || uid("f_");
+    try { await filePut(fid, file); doc.fileId = fid; doc.fileName = file.name; doc.fileSize = file.size; doc.fileType = file.type; }
+    catch { fileNote = " The file could not be stored in this browser, so only the version was logged."; doc.fileName = file.name; }
+  }
+  let docs = docsOf(a).filter(d => d.id !== doc.id);
+  if (doc.primary) docs = docs.map(d => d.kind === kind ? { ...d, primary: false } : d);
+  if (!docs.some(d => d.kind === kind && d.primary)) doc.primary = true;
+  docs.push(doc);
+  const o = { ...a, docs, log: [...(a.log || []), { d: doc.sent || today(), t: (old ? "Updated " : "Sent ") + kind + ": " + version }] };
+  D.docEdit = null;
+  await save("apps", D.id, o); drawRefresh(true);
+  toast(kind + " version logged: " + version + fileNote);
+}
+async function docAct(action, docId) {
+  const D = S.drawer, a = S.apps[D.id]; if (!a) return;
+  if (action === "cancel") { D.docEdit = null; drawRefresh(true); return; }
+  const doc = docsOf(a).find(d => d.id === docId); if (!doc) return;
+  if (action === "edit") { D.docEdit = docId; drawRefresh(true); $("#docForm [data-focus]")?.focus(); return; }
+  if (action === "download") {
+    try {
+      const blob = await fileGet(doc.fileId);
+      if (!blob) return toast("That file is not in this browser. Restore it from a backup.");
+      const u = URL.createObjectURL(blob), el = document.createElement("a");
+      el.href = u; el.download = doc.fileName || (doc.version || "document") + ".pdf";
+      document.body.append(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+    } catch { toast("Could not read that file in this browser"); }
+    return;
+  }
+  if (action === "primary") {
+    const docs = docsOf(a).map(d => d.kind === doc.kind ? { ...d, primary: d.id === docId } : d);
+    await save("apps", D.id, { ...a, docs }); drawRefresh(true);
+    toast(doc.kind + " sent is now: " + (doc.version || doc.fileName));
+    return;
+  }
+  if (action === "remove") {
+    const before = a;
+    let docs = docsOf(a).filter(d => d.id !== docId);
+    if (doc.primary && !docs.some(d => d.kind === doc.kind && d.primary)) {
+      const next = docs.find(d => d.kind === doc.kind);
+      if (next) docs = docs.map(d => d.id === next.id ? { ...d, primary: true } : d);
+    }
+    if (D.docEdit === docId) D.docEdit = null;
+    await save("apps", D.id, { ...a, docs }); drawRefresh(true);
+    if (doc.fileId) setTimeout(() => { const cur = S.apps[D.id]; if (!cur || !docsOf(cur).some(d => d.fileId === doc.fileId)) fileDel(doc.fileId); }, 7000);
+    toast("Document removed", async () => { await save("apps", D.id, before); if (S.drawer) drawRefresh(true); });
+  }
 }
 function fitTab(a) {
   if (!S.meta.profile) return `<div class="empty"><b>Add your profile to see a fit score.</b>Paste your CV or list your skills once. Every job post is then compared with it on this device.<div style="margin-top:12px"><button class="btn pri" type="button" data-act="profile">Add your profile</button></div></div>`;
@@ -647,7 +811,7 @@ function claudeTab(r, isApp) {
 async function runAI(kind) {
   const D = S.drawer, isApp = D.type === "app", r = isApp ? S.apps[D.id] : S.contacts[D.id]; if (!r) return;
   const link = isApp && r.contactId && S.contacts[r.contactId];
-  const ctx = isApp ? `${r.jd ? "Job post: " + String(r.jd).slice(0, 6000) + "\n" : ""}${S.meta.profile && ["fit", "cover", "prep"].includes(kind) ? "My profile: " + String(S.meta.profile).slice(0, 5000) + "\n" : ""}Company: ${r.company}\nRole: ${r.role}\nStage: ${SN[r.stage]}\nApplied: ${r.applied}\nContact: ${r.contact} ${r.contactEmail || (link && link.email) || ""}\nNotes: ${r.notes}\nTimeline: ${(r.log || []).map(l => l.d + " " + l.t).join("; ")}`
+  const ctx = isApp ? `${r.jd ? "Job post: " + String(r.jd).slice(0, 6000) + "\n" : ""}${S.meta.profile && ["fit", "cover", "prep"].includes(kind) ? "My profile: " + String(S.meta.profile).slice(0, 5000) + "\n" : ""}Company: ${r.company}\nRole: ${r.role}\nStage: ${SN[r.stage]}\nApplied: ${r.applied}\nContact: ${r.contact} ${r.contactEmail || (link && link.email) || ""}\nCV version sent: ${cvLabel(r) || "not logged"}${primaryDoc(r, "Cover letter") ? "\nCover letter: " + (primaryDoc(r, "Cover letter").version || "logged") : ""}\nNotes: ${r.notes}\nTimeline: ${(r.log || []).map(l => l.d + " " + l.t).join("; ")}`
     : `Name: ${r.name}\nTitle: ${r.title}\nCompany: ${r.company}\nRelationship: ${r.kind}\nLast talked: ${r.last}\nNotes: ${r.notes}\nTimeline: ${(r.log || []).map(l => l.d + " " + l.t).join("; ")}`;
   const mail = ["follow", "thanks", "checkin", "ask"].includes(kind);
   const ask = {
@@ -673,6 +837,12 @@ async function saveApp(f) {
   const D = S.drawer, id = D.id || uid("a_"), old = S.apps[id] || { log: [] }, o = { ...old, log: [...(old.log || [])] };
   for (const [k, v] of new FormData(f)) o[k] = String(v).trim();
   if (!o.company) return toast("Add a company name");
+  const cvVersion = o.cvVersion, cvTemplate = o.cvTemplate;
+  delete o.cvVersion; delete o.cvTemplate;
+  if (!D.id && (cvVersion || cvTemplate)) {
+    o.docs = [{ id: uid("d_"), kind: "CV", version: cvVersion || cvTemplate, template: cvTemplate || "", sent: o.applied || today(), primary: true }];
+    o.log.push({ d: o.applied || today(), t: "Sent CV: " + o.docs[0].version });
+  }
   if (o.jd) o.jd = o.jd.slice(0, 12000);
   if (!o.stage) o.stage = old.stage || "applied";
   if (!D.id) o.log.push({ d: today(), t: o.stage === "wishlist" ? "Saved to wishlist" : "Applied" });
@@ -752,13 +922,13 @@ function dataModal() {
       <button class="btn" type="button" data-act="templates">${I.mail}Email templates</button></div>
     ${S.mode === "web" ? `<div class="stack" style="gap:10px"><b>This browser</b><button class="btn" type="button" data-act="fresh">Start empty</button><button class="btn" type="button" data-act="demo">Load the sample data</button></div>` : ""}
     <div class="stack" style="gap:6px"><b>What a backup covers</b>
-      <p class="note" style="margin:0">A backup file holds every application and person, with notes, timelines, tasks and job descriptions, plus your profile, email templates, weekly goal and name. ${S.meta.lastBackup ? "Last backup: " + esc(rel(S.meta.lastBackup)) + "." : "No backup downloaded yet."}</p>
-      <p class="note" style="margin:0">It does not hold your theme choice, anything in Gmail or Notion, or AI drafts you have not saved. Restoring merges into what is here: records with the same id are overwritten, records only in this browser stay. CSV export is applications only, without timelines or tasks, so it is not a full backup.</p>
+      <p class="note" style="margin:0">A backup file holds every application and person, with notes, timelines, tasks, job descriptions and the documents you logged (CV and cover letter versions, with attached files embedded), plus your profile, email templates, weekly goal and name. ${S.meta.lastBackup ? "Last backup: " + esc(rel(S.meta.lastBackup)) + "." : "No backup downloaded yet."}</p>
+      <p class="note" style="margin:0">It does not hold your theme choice, anything in Gmail or Notion, or AI drafts you have not saved. Restoring merges into what is here: records with the same id are overwritten, records only in this browser stay. CSV export is applications only, with CV and cover letter version columns but without timelines, tasks or attached files, so it is not a full backup.</p>
       ${S.mode === "web" && corruptKey() ? `<button class="btn" type="button" data-act="corrupt">Download the unreadable saved data</button>` : ""}
       <p class="note" style="margin:0">${S.mode === "web" ? "Your CRM lives in this browser only. Clearing site data deletes it, so keep a backup somewhere else." : "Your CRM is stored in your Claude account and only you can see it."}</p></div></div>
     <div class="ft"><button class="btn" type="button" data-act="closemodal">Close</button></div>`);
   $("#csvIn").onchange = e => readFile(e.target.files[0], importCSV);
-  $("#jsonIn").onchange = e => readFile(e.target.files[0], importJSON, 5_000_000);
+  $("#jsonIn").onchange = e => readFile(e.target.files[0], importJSON, 60_000_000);
 }
 function readFile(f, fn, maxBytes = 2_000_000) {
   if (!f) return;
@@ -796,7 +966,7 @@ async function importCSV(text) {
   if (rows.length > 2001) return toast("That file has too many rows (limit 2,000)");
   const h = rows[0].map(x => x.trim().toLowerCase().replace(/^\ufeff/, ""));
   const col = (...names) => h.findIndex(x => names.some(n => x === n || x.includes(n)));
-  const ix = { company: col("company", "organization", "employer", "firma", "unternehmen"), role: col("role", "job title", "position", "title", "stelle", "jobtitel"), status: col("status", "stage"), applied: col("application date", "date applied", "applied", "bewerbungsdatum"), followUp: col("follow", "wiedervorlage"), interview: col("interview", "gespräch", "gespraech"), contact: col("contact person", "contact name", "contact", "ansprechpartner", "kontakt"), email: col("contact email", "email", "e-mail"), url: col("job url", "url", "link"), source: col("source", "quelle"), location: col("location", "ort", "standort"), salary: col("salary", "gehalt"), notes: col("notes", "description", "notizen"), priority: col("priority", "priorität", "prioritaet") };
+  const ix = { company: col("company", "organization", "employer", "firma", "unternehmen"), role: col("role", "job title", "position", "title", "stelle", "jobtitel"), status: col("status", "stage"), applied: col("application date", "date applied", "applied", "bewerbungsdatum"), followUp: col("follow", "wiedervorlage"), interview: col("interview", "gespräch", "gespraech"), contact: col("contact person", "contact name", "contact", "ansprechpartner", "kontakt"), email: col("contact email", "email", "e-mail"), url: col("job url", "url", "link"), source: col("source", "quelle"), location: col("location", "ort", "standort"), salary: col("salary", "gehalt"), notes: col("notes", "description", "notizen"), priority: col("priority", "priorität", "prioritaet"), cvVersion: col("cv version", "resume version", "lebenslauf version", "cv sent", "resume sent"), cvTemplate: col("cv template", "resume template"), cover: col("cover letter version", "cover letter", "anschreiben") };
   if (ix.company < 0) return toast("Couldn't find a Company column");
   const cap = (v, n) => String(v || "").slice(0, n);
   const keyOf = (company, role, applied) => [company, role, applied].map(v => String(v || "").trim().toLowerCase().replace(/\s+/g, " ")).join("|");
@@ -809,7 +979,10 @@ async function importCSV(text) {
     const key = keyOf(company, role, applied);
     if (seen.has(key)) { skipped++; continue; }
     seen.add(key);
-    A[uid("i_")] = { company, role, stage, applied, followUp: toDate(g(r, "followUp")), interview: toDate(g(r, "interview")), contact: cap(g(r, "contact"), 200), contactEmail: cap(g(r, "email"), 200), url: okUrl(g(r, "url")) ? cap(g(r, "url"), 500) : "", source: cap(g(r, "source"), 100), location: cap(g(r, "location"), 200), salary: cap(g(r, "salary"), 100), notes: cap(g(r, "notes"), 5000), priority: cap(g(r, "priority"), 50), everScreen: MOVED.includes(stage), everInterview: ["interview", "offer"].includes(stage), everOffer: stage === "offer", log: [{ d: applied || today(), t: "Imported (" + (g(r, "status") || "no status") + ")" }] };
+    const docs = [];
+    if (g(r, "cvVersion") || g(r, "cvTemplate")) docs.push({ id: uid("d_"), kind: "CV", version: cap(g(r, "cvVersion") || g(r, "cvTemplate"), 200), template: cap(g(r, "cvTemplate"), 200), sent: applied, primary: true });
+    if (g(r, "cover")) docs.push({ id: uid("d_"), kind: "Cover letter", version: cap(g(r, "cover"), 200), sent: applied, primary: true });
+    A[uid("i_")] = { company, role, stage, applied, docs, followUp: toDate(g(r, "followUp")), interview: toDate(g(r, "interview")), contact: cap(g(r, "contact"), 200), contactEmail: cap(g(r, "email"), 200), url: okUrl(g(r, "url")) ? cap(g(r, "url"), 500) : "", source: cap(g(r, "source"), 100), location: cap(g(r, "location"), 200), salary: cap(g(r, "salary"), 100), notes: cap(g(r, "notes"), 5000), priority: cap(g(r, "priority"), 50), everScreen: MOVED.includes(stage), everInterview: ["interview", "offer"].includes(stage), everOffer: stage === "offer", log: [{ d: applied || today(), t: "Imported (" + (g(r, "status") || "no status") + ")" }] };
   }
   if (!Object.keys(A).length) return toast(skipped ? `Nothing new to import. ${plural(skipped, "row")} skipped as duplicates or empty.` : "Nothing to import");
   if (S.meta.demo) await clearAll();
@@ -817,7 +990,7 @@ async function importCSV(text) {
   toast(`Imported ${plural(Object.keys(A).length, "application")}${skipped ? `, skipped ${skipped} duplicate or empty` : ""}`);
 }
 async function importJSON(text) {
-  if (text.length > 5_000_000) return toast("That file is too large (limit 5 MB)");
+  if (text.length > 60_000_000) return toast("That file is too large (limit 60 MB)");
   let j; try { j = JSON.parse(text); } catch { return toast("That isn't a backup file"); }
   if (!plainObj(j) || !plainObj(j.apps) || (j.contacts != null && !plainObj(j.contacts)) || (j.meta != null && !plainObj(j.meta)))
     return toast("That isn't a backup file");
@@ -825,9 +998,15 @@ async function importJSON(text) {
     return toast("That backup has too many records (limit 10,000)");
   closeModal(); if (S.meta.demo) await clearAll();
   await saveMany("apps", j.apps); await saveMany("contacts", j.contacts || {}); if (j.meta) await saveMeta({ ...j.meta, demo: false });
-  toast("Backup restored");
+  let restored = 0;
+  if (plainObj(j.files)) for (const [fid, f] of Object.entries(j.files).slice(0, 500)) {
+    if (!plainObj(f) || typeof f.data !== "string" || f.data.length > 14_000_000) continue;
+    try { await filePut(fid, b64ToBlob(f.data, f.type)); restored++; } catch {}
+  }
+  toast("Backup restored" + (restored ? `, with ${plural(restored, "document file")}` : ""));
 }
-async function clearAll() {
+async function clearAll(keepFiles) {
+  if (!keepFiles) await fileClear();
   if (S.db) { for (const id of Object.keys(S.apps)) await S.db.doc("apps/" + id).delete().catch(() => {}); for (const id of Object.keys(S.contacts)) await S.db.doc("contacts/" + id).delete().catch(() => {}); }
   S.apps = {}; S.contacts = {}; S.meta = { ...S.meta, demo: false }; if (!S.db) webSave();
 }
@@ -907,7 +1086,7 @@ function palette() {
   ];
   const draw = () => {
     const q = $("#palQ").value.trim().toLowerCase();
-    const A = apps().filter(a => !q || (a.company + " " + a.role).toLowerCase().includes(q)).slice(0, q ? 8 : 4).map(a => ({ g: "Applications", h: av(a.company), t: a.company, s: SN[a.stage], run: () => { closeModal(); openApp(a.id); } }));
+    const A = apps().filter(a => !q || (a.company + " " + a.role + " " + docText(a)).toLowerCase().includes(q)).slice(0, q ? 8 : 4).map(a => ({ g: "Applications", h: av(a.company), t: a.company, s: SN[a.stage], run: () => { closeModal(); openApp(a.id); } }));
     const P = people().filter(c => !q || (c.name + " " + c.company).toLowerCase().includes(q)).slice(0, q ? 6 : 3).map(c => ({ g: "People", h: av(c.name, "round"), t: c.name, s: c.company, run: () => { closeModal(); openPerson(c.id); } }));
     const X = acts.filter(a => !q || a[0].toLowerCase().includes(q)).map(a => ({ g: "Actions", h: `<span class="ic">${a[2]}</span>`, t: a[0], s: a[3], run: () => { closeModal(); act(a[1]); } }));
     items = q ? [...A, ...P, ...X] : [...X.slice(0, 4), ...A, ...P];
@@ -1009,16 +1188,26 @@ async function act(a, el) {
     case "closemodal": return closeModal();
     case "closedrawer": return drawClose();
     case "closed": S.showClosed = !S.showClosed; return render();
-    case "fresh": closeModal(); S.storageWarning = ""; { const old = { apps: S.apps, contacts: S.contacts, meta: S.meta }; await clearAll(); S.meta.demo = false; webSave(); render(); toast("Your CRM is empty and ready", () => { Object.assign(S, old); webSave(); render(); }); } return;
-    case "demo": closeModal(); S.storageWarning = ""; Object.assign(S, demoData()); webSave(); render(); return toast("Sample data loaded");
+    case "fresh": closeModal(); S.storageWarning = ""; { const old = { apps: S.apps, contacts: S.contacts, meta: S.meta }; await clearAll(true); S.meta.demo = false; webSave(); render(); setTimeout(() => { if (!Object.keys(S.apps).length) fileClear(); }, 7000); toast("Your CRM is empty and ready", () => { Object.assign(S, old); webSave(); render(); }); } return;
+    case "demo": closeModal(); S.storageWarning = ""; await fileClear(); Object.assign(S, demoData()); webSave(); render(); return toast("Sample data loaded");
     case "export": {
       const { demo, ...meta } = S.meta;
-      download(`jx-crm-backup-${today()}.json`, JSON.stringify({ app: "jx-crm", version: 2, exported: new Date().toISOString(), apps: S.apps, contacts: S.contacts, meta }, null, 2), "application/json");
-      saveMeta({ lastBackup: today() });
-      return toast("Backup downloaded. It holds applications, people, profile, templates and settings.");
+      return (async () => {
+        // Embed attached document files so the backup is complete.
+        const files = {};
+        for (const a of apps()) for (const d of docsOf(a)) if (d.fileId && !files[d.fileId]) {
+          try { const b = await fileGet(d.fileId); if (b) files[d.fileId] = { name: d.fileName || "", type: d.fileType || b.type || "", data: await blobToB64(b) }; } catch {}
+        }
+        download(`jx-crm-backup-${today()}.json`, JSON.stringify({ app: "jx-crm", version: 3, exported: new Date().toISOString(), apps: S.apps, contacts: S.contacts, meta, files }, null, 2), "application/json");
+        saveMeta({ lastBackup: today() });
+        toast("Backup downloaded. It holds applications, people, documents" + (Object.keys(files).length ? " with their files" : "") + ", profile, templates and settings.");
+      })();
     }
     case "corrupt": { const k = corruptKey(); if (k) download("jx-crm-unreadable-data.txt", localStorage.getItem(k) || "", "text/plain"); return; }
-    case "exportcsv": { const cols = ["company", "role", "stage", "applied", "followUp", "interview", "contact", "contactEmail", "source", "location", "salary", "priority", "url", "notes"]; const q = v => { let t = String(v ?? ""); if (/^\s*[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; }; return download(`jx-crm-applications-${today()}.csv`, [cols.join(","), ...apps().map(a => cols.map(c => q(c === "stage" ? SN[a.stage] : a[c])).join(","))].join("\n"), "text/csv"); }
+    case "exportcsv": { const cols = ["company", "role", "stage", "applied", "followUp", "interview", "contact", "contactEmail", "source", "location", "salary", "priority", "cvVersion", "cvTemplate", "coverLetterVersion", "url", "notes"];
+      const val = (a, c) => c === "stage" ? SN[a.stage] : c === "cvVersion" ? cvLabel(a) : c === "cvTemplate" ? (primaryDoc(a)?.template || "") : c === "coverLetterVersion" ? (primaryDoc(a, "Cover letter")?.version || "") : a[c];
+      const q = v => { let t = String(v ?? ""); if (/^\s*[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
+      return download(`jx-crm-applications-${today()}.csv`, [cols.join(","), ...apps().map(a => cols.map(c => q(val(a, c))).join(","))].join("\n"), "text/csv"); }
     case "delete": {
       const D = S.drawer; if (!el.classList.contains("del-confirm")) { el.classList.add("del-confirm"); el.textContent = "Click again to delete"; return; }
       drawClose(); return remove(D.type === "app" ? "apps" : "contacts", D.id);
@@ -1043,6 +1232,7 @@ function bind() {
     const t = e.target;
     const actEl = t.closest("[data-act]");
     if (actEl && !(actEl.classList.contains("modal") && t !== actEl) && !(actEl.classList.contains("scrim") && t !== actEl)) { e.preventDefault(); act(actEl.dataset.act, actEl); return; }
+    const da = t.closest("[data-doc-act]"); if (da) { docAct(da.dataset.docAct, da.dataset.doc); return; }
     const tk = t.closest("[data-task]"); if (tk) { const on = tk.getAttribute("aria-checked") !== "true"; tk.setAttribute("aria-checked", on); setTimeout(() => toggleTask(...tk.dataset.task.split("|")), on && !reduceMotion() ? 280 : 0); return; }
     const tp = t.closest("[data-tpl]"); if (tp && S.drawer) { const D = S.drawer, isApp = D.type === "app", r = isApp ? S.apps[D.id] : S.contacts[D.id], link = isApp && r.contactId && S.contacts[r.contactId], m = fillTemplate(templates()[+tp.dataset.tpl], r, isApp); D.ai = { kind: "tpl", tpl: +tp.dataset.tpl, wait: false, mail: true, to: isApp ? (r.contactEmail || (link && link.email) || "") : (r.email || ""), subject: m.subject, body: m.body, text: "Subject: " + m.subject + "\n\n" + m.body }; drawRefresh(true); return; }
     const pt = t.closest("[data-ptag]"); if (pt) { S.ptag = pt.dataset.ptag; render(); return; }
@@ -1059,6 +1249,7 @@ function bind() {
     const so = t.closest("[data-sort]"); if (so) { S.sort = so.dataset.sort; render(); return; }
   });
   document.addEventListener("submit", async e => {
+    if (e.target.id === "docForm") { e.preventDefault(); saveDoc(e.target); return; }
     if (e.target.id === "taskForm") {
       e.preventDefault(); const f = e.target, v = f.t.value.trim(); if (!v) return;
       const D = S.drawer, col = D.type === "app" ? "apps" : "contacts", o = { ...bucket(col)[D.id] };
@@ -1097,7 +1288,9 @@ async function boot() {
   setTheme(getTheme()); shell(); bind(); S.intro = true;
   const inClaude = !!(window.claude && window.claude.use);
   if (!inClaude) {
-    S.mode = "web"; let j = webLoad(); if (j && j.meta && j.meta.demo && !j.meta.profile) j = null; // refresh old sample data
+    S.mode = "web"; let j = webLoad();
+    // refresh old sample data (pre-profile, or before document versions existed)
+    if (j && j.meta && j.meta.demo && (!j.meta.profile || !Object.values(j.apps || {}).some(a => docsOf(a).length))) j = null;
     if (j && j.corrupt) { Object.assign(S, { apps: {}, contacts: {}, meta: {} }); }
     else { Object.assign(S, j || demoData()); if (!j) webSave(); }
     S.ready = true; render();
