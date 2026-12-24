@@ -1157,7 +1157,7 @@ function icsEvents(onlyId) {
   return `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Jx CRM//EN\r\nCALSCALE:GREGORIAN\r\n${E.join("\r\n")}${E.length ? "\r\n" : ""}END:VCALENDAR\r\n`;
 }
 function keysModal() {
-  modal(`<div class="bd"><h2>Keyboard shortcuts</h2><div class="keys">${[["⌘ K or /", "Search and commands"], ["N", "New application"], ["P", "New person"], ["1 2 3 4", "Today, Pipeline, People, Insights"], ["Esc", "Close"], ["?", "This list"]].map(([k, t]) => `<span>${k.split(" ").map(x => x === "or" ? "or" : `<kbd>${x}</kbd>`).join(" ")}</span><span>${t}</span>`).join("")}</div></div><div class="ft"><button class="btn" type="button" data-act="closemodal" data-focus>Close</button></div>`);
+  modal(`<div class="bd"><h2>Keyboard shortcuts</h2><div class="keys">${[["⌘ K or /", "Search and commands"], ["N", "New application"], ["P", "New person"], ["1 2 3 4", "Today, Pipeline, People, Insights"], ["B", "Board or table (Pipeline)"], ["D", "Cycle theme: system, light, dark"], ["Esc", "Close"], ["?", "This list"]].map(([k, t]) => `<span>${k.split(" ").map(x => x === "or" ? "or" : `<kbd>${x}</kbd>`).join(" ")}</span><span>${t}</span>`).join("")}</div></div><div class="ft"><button class="btn" type="button" data-act="closemodal" data-focus>Close</button></div>`);
 }
 function goalModal() {
   modal(`<form class="bd" id="goalF"><h2>Weekly goal</h2><label class="f">Applications per week<input name="g" type="number" min="1" max="100" value="${+S.meta.goal || 10}" data-focus></label>${S.mode === "web" ? fld("name", "Your first name (for the greeting)", S.meta.name) : ""}</form><div class="ft"><button class="btn" type="button" data-act="closemodal">Cancel</button><button class="btn pri" type="submit" form="goalF">Save</button></div>`);
@@ -1278,6 +1278,8 @@ function bind() {
     else if (e.key === "n") { e.preventDefault(); openApp(null); }
     else if (e.key === "p") { e.preventDefault(); openPerson(null); }
     else if (e.key === "?") keysModal();
+    else if (e.key === "b" && view() === "pipeline" && !S.drawer) { S.layout = S.layout === "board" ? "table" : "board"; render(); }
+    else if (e.key === "d" && !S.drawer) { const order = ["system", "light", "dark"]; const next = order[(order.indexOf(getTheme()) + 1) % 3]; withTransition(() => setTheme(next)); toast("Theme: " + next); }
     else if (/^[1-4]$/.test(e.key) && !S.drawer) location.hash = VIEWS[+e.key - 1][0];
   });
   addEventListener("hashchange", () => { S.intro = true; render(); $("#view")?.focus({ preventScroll: true }); scrollTo(0, 0); });

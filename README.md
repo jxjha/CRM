@@ -17,7 +17,7 @@ The public site starts with sample data. Every company and person in it is made 
 - **Fit score**: save your profile once (your CV or skills), paste a job post into an application, and see a keyword fit score plus the keywords you match and the ones you are missing. Computed in the browser. Nothing is sent anywhere.
 - **Tasks, templates, tags, birthdays**: to-dos with due dates, email templates that fill in from the record and work without AI, tags for people, and birthday reminders a week ahead.
 - **Calendar export**: an .ics file with interviews, follow-ups (including computed no-reply follow-ups), tasks, keep-in-touch dates and birthdays. Interviews remind you the day before. The rest remind you at 9am on the day.
-- **Command bar**: Cmd+K or / to find anything or run any action. N for a new application, P for a new person, 1 to 4 to switch views, ? for all shortcuts.
+- **Command bar**: Cmd+K or / to find anything or run any action. N for a new application, P for a new person, 1 to 4 to switch views, B for board/table on Pipeline, D to cycle the theme, ? for all shortcuts.
 
 ## Your data
 

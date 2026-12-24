@@ -466,3 +466,54 @@ tr.click:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .bar{grid-template-columns:minmax(0,13em) minmax(0,1fr) 4.6em}
 .bar b{white-space:nowrap}
 @media (max-width:640px){.bar{grid-template-columns:minmax(0,8.5em) minmax(0,1fr) 4.6em}}
+
+/* ---------- fluid polish v2 (2026-12-24), same pass as GTM Copilot ----------
+   Hover lift + spring release (press squeeze already above), cleaner
+   layered shadows, soft focus rings. Transform-only, reduced-motion safe. */
+:root{--shadow-sm:0 1px 2px rgba(16,16,24,.05),0 4px 16px rgba(16,16,24,.04);--shadow-md:0 2px 6px rgba(16,16,24,.06),0 14px 36px rgba(16,16,24,.10)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--shadow-sm:0 1px 2px rgba(0,0,0,.35),0 4px 16px rgba(0,0,0,.28);--shadow-md:0 2px 6px rgba(0,0,0,.4),0 14px 36px rgba(0,0,0,.45)}}
+:root[data-theme="dark"]{--shadow-sm:0 1px 2px rgba(0,0,0,.35),0 4px 16px rgba(0,0,0,.28);--shadow-md:0 2px 6px rgba(0,0,0,.4),0 14px 36px rgba(0,0,0,.45)}
+::selection{background:var(--accent-soft);color:var(--ink)}
+.main{box-shadow:var(--shadow-sm)}
+.panel,.stat,.card,.person,.aipick button,.docsum{box-shadow:0 1px 2px rgba(16,16,24,.03);transition:border-color .2s,box-shadow .2s,opacity .2s,transform var(--d) var(--spring)}
+.stat{transition:border-color .2s,box-shadow .2s,transform var(--d) var(--spring)}
+.btn.pri{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 92%,#fff),var(--accent));box-shadow:0 1px 2px rgba(60,60,180,.25),inset 0 1px 0 rgba(255,255,255,.22)}
+.btn.pri:hover{opacity:1}
+.chip{border-radius:99px;corner-shape:round}
+.seg,.tabs{background:color-mix(in srgb,var(--line) 72%,transparent);box-shadow:inset 0 1px 2px rgba(16,16,24,.05)}
+.seg button[aria-pressed=true],.tabs button[aria-selected=true],.nav a[aria-current=page]{box-shadow:0 1px 3px rgba(16,16,24,.13),0 3px 10px rgba(16,16,24,.07)}
+.tabs button{transition:background .2s,color .2s,box-shadow .2s,transform var(--d) var(--spring)}
+.tabs button:active{transform:scale(.96);transition-duration:var(--d-press)}
+kbd{box-shadow:0 1px 0 var(--line)}
+/* sample banner stays unmistakable */
+.banner{border-left:3px solid var(--accent);box-shadow:var(--shadow-sm)}
+/* sheets, dialogs, toast float on one shadow scale */
+.modal>.box,.drawer{box-shadow:var(--shadow-md)}
+.toast{box-shadow:var(--shadow-md)}
+.ghost-card{box-shadow:var(--shadow-md)}
+/* soft focus ring around the hard outline, on every control */
+.btn:focus-visible,.chip:focus-visible,.card:focus-visible,.person:focus-visible,.nav a:focus-visible,.search:focus-visible,.stages button:focus-visible,.aipick button:focus-visible,.seg button:focus-visible,.tabs button:focus-visible,.tick:focus-visible{box-shadow:0 0 0 4px var(--accent-soft)}
+.search:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pal input:focus{box-shadow:none;border-bottom-color:var(--accent)}
+/* quiet table scanning, springy meters */
+tr.click td{transition:background-color .2s}
+.warm i{transition:width 700ms var(--smooth)}
+/* thin scrollbars where panels scroll sideways or in the drawer */
+.board,.db,.pal ul,.scroll,.heat{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.board::-webkit-scrollbar,.db::-webkit-scrollbar,.pal ul::-webkit-scrollbar,.scroll::-webkit-scrollbar,.heat::-webkit-scrollbar{width:6px;height:6px}
+.board::-webkit-scrollbar-thumb,.db::-webkit-scrollbar-thumb,.pal ul::-webkit-scrollbar-thumb,.scroll::-webkit-scrollbar-thumb,.heat::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+@media (hover:hover){
+  .btn.pri:not(:disabled):hover{transform:translateY(-1px);box-shadow:0 4px 14px rgba(80,80,210,.32),inset 0 1px 0 rgba(255,255,255,.22)}
+  .btn:not(.pri):not(:disabled):hover,.chip:not(:disabled):hover,.stages button:hover,.search:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+  .btn.ghost:hover{border-color:transparent;box-shadow:var(--shadow-sm)}
+  .nav a:hover{transform:translateY(-1px)}
+  .card:hover:not(.drag){transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 30%,var(--line));box-shadow:var(--shadow-sm)}
+  .person:hover,.aipick button:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--accent) 25%,var(--line));box-shadow:var(--shadow-sm)}
+  .stat:hover{transform:translateY(-1px);box-shadow:var(--shadow-sm)}
+  .panel:hover{border-color:color-mix(in srgb,var(--accent) 14%,var(--line))}
+}
+button:disabled{cursor:default}
+@media (max-width:900px){.btn{min-height:40px}.chip{min-height:38px}}
+@media (prefers-reduced-motion:reduce){
+  .btn:hover,.chip:hover,.card:hover,.person:hover,.stat:hover,.nav a:hover,.search:hover,.stages button:hover,.aipick button:hover{transform:none}
+}
